@@ -1,0 +1,35 @@
+{% extends 'admin/base.html' %}
+
+{% load i18n unfold %}
+
+{% block title %}{% if subtitle %}{{ subtitle }} | {% endif %}{{ title }} | {{ site_title|default:_('Django site admin') }}{% endblock %}
+
+{% block branding %}
+    {% include "unfold/helpers/site_branding.html" %}
+{% endblock %}
+
+{% block content %}
+    {% if hmos_kpis %}
+        <div class="grid grid-cols-1 gap-4 mb-8 sm:grid-cols-2 lg:grid-cols-4">
+            {% for kpi in hmos_kpis %}
+                {% component "unfold/components/card.html" with title=kpi.title %}
+                    <div class="flex items-center justify-between">
+                        <div>
+                            <div class="text-2xl font-bold tracking-tight text-font-important-light dark:text-font-important-dark">
+                                {{ kpi.value }}
+                            </div>
+                            <p class="mt-1 text-xs text-font-subtle-light dark:text-font-subtle-dark">
+                                {{ kpi.subtitle }}
+                            </p>
+                        </div>
+                        <span class="material-symbols-outlined text-primary-600 dark:text-primary-400 text-2xl">
+                            {{ kpi.icon }}
+                        </span>
+                    </div>
+                {% endcomponent %}
+            {% endfor %}
+        </div>
+    {% endif %}
+
+    {% include "unfold/helpers/dashboard_default.html" %}
+{% endblock %}

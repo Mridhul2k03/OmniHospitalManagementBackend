@@ -9,6 +9,7 @@ from .views import (
     KOTOrdersView,
     KOTOrderItemStatusView,
     CancelKOTOrderView,
+    KOTEventsReplayView,
     HousekeepingTasksView,
     HousekeepingChecklistView,
     LostAndFoundView,
@@ -60,6 +61,7 @@ kot_urlpatterns = [
     path('orders/<str:pk>/status/', KOTOrdersView.as_view(), name='kot-orders-status'),
     path('orders/<str:pk>/items/<str:item_id>/status/', KOTOrderItemStatusView.as_view(), name='kot-orders-item-status'),
     path('orders/<str:pk>/cancel/', CancelKOTOrderView.as_view(), name='kot-orders-cancel'),
+    path('events/', KOTEventsReplayView.as_view(), name='kot-events-replay'),
 ]
 
 housekeeping_urlpatterns = [

@@ -1,1104 +1,1203 @@
 """
-Operations Views providing Dining, POS, KOT, Housekeeping, Maintenance, and Transport endpoints.
+Persistent PostgreSQL-backed Operations Views for Dining/POS, KOT/KDS, Housekeeping,
+Maintenance, Transport, Spa, Security, Inventory, Events, Cloakroom, Channels, and HR.
+
+All endpoints enforce authentication, role-based permissions, and multi-tenant isolation.
 """
 import uuid
-from datetime import datetime, timezone
-from rest_framework import viewsets, status, permissions
+from decimal import Decimal
+from datetime import datetime, timezone as dt_timezone
+from django.db import transaction
+from django.utils import timezone
+from rest_framework import status, permissions
 from rest_framework.views import APIView
 from rest_framework.response import Response
-from rest_framework.decorators import action
 
-# In-memory operational store for runtime agility with PMS integration
-DINING_TABLES = [
-    {"id": "tbl-1", "tableNumber": "T-01", "section": "Terrace Dining", "capacity": 4, "status": "available", "currentServer": "Julian Rios"},
-    {"id": "tbl-2", "tableNumber": "T-02", "section": "Terrace Dining", "capacity": 2, "status": "occupied", "currentServer": "Julian Rios", "activeOrderId": "ord-101"},
-    {"id": "tbl-3", "tableNumber": "T-03", "section": "Main Dining Hall", "capacity": 6, "status": "reserved", "currentServer": "Elena Vance"},
-    {"id": "tbl-4", "tableNumber": "T-04", "section": "Main Dining Hall", "capacity": 4, "status": "billing", "currentServer": "Julian Rios", "activeOrderId": "ord-102"},
-    {"id": "tbl-5", "tableNumber": "B-01", "section": "Rooftop Bar", "capacity": 2, "status": "available", "currentServer": "Alex Wright"},
-]
+from common.permissions.base import (
+    IsPropertyStaffOrAdmin,
+    IsDiningStaff,
+    IsHousekeepingStaff,
+    IsMaintenanceStaff,
+    IsSecurityStaff,
+    IsTransportStaff,
+    IsSpaStaff,
+)
+from apps.accounts.models import User
+from apps.rooms.models import Room
+from apps.billing.models import Folio
+from apps.billing.services import ChargeEventService
+from .models import (
+    DiningSection, DiningTable, MenuCategory, MenuItem, KOTTicket, KOTItem,
+    HousekeepingTaskType, HousekeepingTask, LostAndFoundItem,
+    MaintenanceCategory, MaintenanceTicket, MaintenanceLog,
+    TransportVehicle, Driver, TransportTrip,
+    StockCategory, StockItem, PurchaseOrder, PurchaseOrderItem,
+    SpaService, SpaAppointment, SecurityGateLog, CloakroomTicket,
+    BanquetVenue, BanquetEvent, OTAChannel, ChannelMapping, StaffAttendance,
+    OperationalEvent,
+)
+from .services import (
+    resolve_user_organization,
+    resolve_property,
+    OperationalEventService,
+    KOTService,
+    HousekeepingService,
+    InventoryService,
+)
+from .serializers import (
+    serialize_dining_table, serialize_menu_item,
+    serialize_housekeeping_task, serialize_lost_found,
+    serialize_maintenance_ticket, serialize_transport_trip,
+    serialize_stock_item, serialize_purchase_order,
+    serialize_spa_service, serialize_spa_appointment,
+    serialize_gate_log, serialize_cloakroom_ticket,
+    serialize_banquet_venue, serialize_banquet_event,
+    serialize_ota_channel, serialize_channel_mapping,
+    serialize_staff_attendance,
+)
 
-MENU_ITEMS = [
-    {"id": "item-1", "name": "Wagyu Ribeye Steak (8oz)", "category": "Mains", "price": 85.00, "station": "grill", "isAvailable": True},
-    {"id": "item-2", "name": "Pan-Seared Chilean Sea Bass", "category": "Mains", "price": 68.00, "station": "grill", "isAvailable": True},
-    {"id": "item-3", "name": "Lobster Bisque & Cognac", "category": "Starters", "price": 24.00, "station": "pantry", "isAvailable": True},
-    {"id": "item-4", "name": "Truffle Tagliolini", "category": "Pasta", "price": 42.00, "station": "pantry", "isAvailable": True},
-    {"id": "item-5", "name": "Grand Cru Chocolate Soufflé", "category": "Desserts", "price": 22.00, "station": "pastry", "isAvailable": True},
-    {"id": "item-6", "name": "Smoked Old Fashioned", "category": "Cocktails", "price": 20.00, "station": "bar", "isAvailable": True},
-]
 
-KOT_ORDERS = [
-    {
-        "id": "kot-1",
-        "ticketNumber": "KOT-8801",
-        "tableNumber": "T-02",
-        "station": "grill",
-        "status": "preparing",
-        "serverName": "Julian Rios",
-        "guestCount": 2,
-        "items": [
-            {"menuItemId": "item-1", "name": "Wagyu Ribeye Steak (8oz)", "quantity": 1, "specialInstructions": "Medium-Rare, peppercorn sauce"},
-            {"menuItemId": "item-2", "name": "Pan-Seared Chilean Sea Bass", "quantity": 1, "specialInstructions": "Crispy skin"}
-        ],
-        "createdAt": "2026-09-20T19:42:00Z"
-    },
-    {
-        "id": "kot-2",
-        "ticketNumber": "KOT-8802",
-        "tableNumber": "T-04",
-        "station": "bar",
-        "status": "ready",
-        "serverName": "Julian Rios",
-        "guestCount": 4,
-        "items": [
-            {"menuItemId": "item-6", "name": "Smoked Old Fashioned", "quantity": 3, "specialInstructions": "One without cherry"}
-        ],
-        "createdAt": "2026-09-20T19:48:00Z"
-    }
-]
+def _is_uuid(val):
+    try:
+        uuid.UUID(str(val))
+        return True
+    except (ValueError, TypeError):
+        return False
 
-HOUSEKEEPING_TASKS = [
-    {
-        "id": "hk-1",
-        "roomNumber": "103",
-        "floorNumber": 1,
-        "roomTypeName": "Superior King Room",
-        "taskType": "turnover",
-        "status": "cleaning_started",
-        "priority": "high",
-        "assignedAttendantName": "Maria Santos",
-        "assignedTo": "Maria Santos",
-        "startedAt": "2026-09-20T10:00:00Z",
-        "checklist": [
-            {"id": "c1", "task": "Strip bed linens & replace with fresh 400TC cotton", "completed": True},
-            {"id": "c2", "task": "Disinfect bathroom vanities & restock Hermès amenities", "completed": True},
-            {"id": "c3", "task": "Vacuum hardwood floors & wool carpets", "completed": False},
-            {"id": "c4", "task": "Restock complimentary mineral water & espresso pods", "completed": False},
-            {"id": "c5", "task": "Inspect mini-bar seal and climate thermostat", "completed": False},
-        ],
-    },
-    {
-        "id": "hk-2",
-        "roomNumber": "104",
-        "floorNumber": 1,
-        "roomTypeName": "Deluxe Double Queen",
-        "taskType": "deep_clean",
-        "status": "dirty",
-        "priority": "medium",
-        "assignedAttendantName": "Maria Santos",
-        "assignedTo": "Maria Santos",
-        "checklist": [
-            {"id": "c1", "task": "Strip bed linens & replace with fresh 400TC cotton", "completed": False},
-            {"id": "c2", "task": "Disinfect bathroom vanities & restock amenities", "completed": False},
-            {"id": "c3", "task": "Deep steam carpet cleaning", "completed": False},
-            {"id": "c4", "task": "Wipe window sills and sanitize fixtures", "completed": False},
-        ],
-    },
-    {
-        "id": "hk-3",
-        "roomNumber": "203",
-        "floorNumber": 2,
-        "roomTypeName": "Executive Suite",
-        "taskType": "inspection",
-        "status": "inspection",
-        "priority": "high",
-        "assignedAttendantName": "Lead Supervisor Vance",
-        "assignedTo": "Lead Supervisor Vance",
-        "checklist": [
-            {"id": "c1", "task": "Verify linen thread count and pillow plumping", "completed": True},
-            {"id": "c2", "task": "Inspect bathroom glass and marble polishing", "completed": True},
-            {"id": "c3", "task": "Test smart automation panel & TV casting", "completed": True},
-            {"id": "c4", "task": "Check welcome champagne presentation", "completed": False},
-        ],
-    },
-    {
-        "id": "hk-4",
-        "roomNumber": "301",
-        "floorNumber": 3,
-        "roomTypeName": "Presidential Penthouse",
-        "taskType": "turndown",
-        "status": "cleaning_completed",
-        "priority": "low",
-        "assignedAttendantName": "Carlos Ruiz",
-        "assignedTo": "Carlos Ruiz",
-        "checklist": [
-            {"id": "c1", "task": "Evening turndown: Fold duvet & place artisan chocolates", "completed": True},
-            {"id": "c2", "task": "Dim lighting to ambient evening scene", "completed": True},
-            {"id": "c3", "task": "Restock bedside mineral water & ice bucket", "completed": True},
-        ],
-    },
-]
 
-LOST_AND_FOUND = [
-    {
-        "id": "lf-1",
-        "itemDescription": "Gold Montblanc Rollerball Pen",
-        "category": "Other",
-        "locationFound": "Room 501 (Penthouse)",
-        "foundLocation": "Room 501 (Penthouse)",
-        "status": "stored",
-        "finderName": "Maria Santos",
-        "foundBy": "Maria Santos",
-        "dateFound": "2026-09-18",
-        "foundDate": "2026-09-18",
-    },
-    {
-        "id": "lf-2",
-        "itemDescription": "Silk Hermes Scarf (Navy/Gold)",
-        "category": "Clothing",
-        "locationFound": "Palm Court Lounge",
-        "foundLocation": "Palm Court Lounge",
-        "status": "stored",
-        "finderName": "Julian Rios",
-        "foundBy": "Julian Rios",
-        "dateFound": "2026-09-19",
-        "foundDate": "2026-09-19",
-    },
-]
-
-MAINTENANCE_TICKETS = [
-    {"id": "maint-1", "propertyId": "prop-001", "roomNumber": "204", "area": "Guest Room", "title": "AC Compressor Noise", "description": "Loud vibration when cooling engages at high fan speed.", "priority": "high", "status": "in_progress", "category": "hvac", "assignedTechnician": "Vikram Patel", "createdAt": "2026-09-19T14:30:00Z"},
-    {"id": "maint-2", "propertyId": "prop-001", "area": "Palm Court Kitchen", "title": "Walk-in Freezer Temp Alarm", "description": "Freezer #2 ambient temperature reading +2°C above setpoint.", "priority": "critical", "status": "open", "category": "appliance", "assignedTechnician": "Vikram Patel", "createdAt": "2026-09-20T08:15:00Z"},
-    {"id": "maint-3", "propertyId": "prop-001", "roomNumber": "402", "area": "Imperial Penthouse", "title": "Plunge Pool Filter Jet Low Flow", "description": "Primary return jet pressure low.", "priority": "medium", "status": "completed", "category": "plumbing", "assignedTechnician": "Vikram Patel", "createdAt": "2026-09-18T11:00:00Z"},
-]
-
-TRANSPORT_TRIPS = [
-    {"id": "trip-1", "guestName": "Dr. Eleanor Vance", "roomNumber": "201", "pickupLocation": "Grand Horizon Palace", "dropoffLocation": "JFK International Airport (Terminal 4)", "pickupTime": "2026-09-21T14:30:00Z", "passengerCount": 2, "flightNumber": "BA-178", "status": "assigned", "vehicleName": "Mercedes-Benz S580 (#01)", "driverName": "Liam O'Connor"},
-    {"id": "trip-2", "guestName": "Lord Sterling Crawford", "roomNumber": "501", "pickupLocation": "Grand Horizon Palace", "dropoffLocation": "Wall Street Heliport", "pickupTime": "2026-09-21T16:00:00Z", "passengerCount": 1, "status": "en_route", "vehicleName": "Cadillac Escalade ESV (#03)", "driverName": "Liam O'Connor"},
-    {"id": "trip-3", "guestName": "VIP Delegation", "pickupLocation": "LaGuardia Airport (LGA)", "dropoffLocation": "Grand Horizon Palace", "pickupTime": "2026-09-21T18:00:00Z", "passengerCount": 6, "status": "requested", "vehicleName": "Unassigned", "driverName": "Unassigned"},
-]
-
-TRANSPORT_VEHICLES = [
-    {"id": "veh-1", "name": "Mercedes-Benz S580 4MATIC", "licensePlate": "LUX-8911", "category": "sedan", "capacity": 3, "status": "active"},
-    {"id": "veh-2", "name": "BMW 760i xDrive", "licensePlate": "LUX-8912", "category": "sedan", "capacity": 3, "status": "active"},
-    {"id": "veh-3", "name": "Cadillac Escalade ESV Premium", "licensePlate": "SUV-4401", "category": "suv", "capacity": 6, "status": "active"},
-    {"id": "veh-4", "name": "Mercedes-Benz Sprinter Executive", "licensePlate": "VAN-9010", "category": "van", "capacity": 12, "status": "active"},
-]
-
-DRIVERS = [
-    {"id": "drv-1", "name": "Liam O'Connor", "phone": "+1 (212) 555-0181", "status": "on_duty", "assignedVehicle": "Mercedes-Benz S580"},
-    {"id": "drv-2", "name": "Dmitri Volkov", "phone": "+1 (212) 555-0182", "status": "on_duty", "assignedVehicle": "Cadillac Escalade ESV"},
-    {"id": "drv-3", "name": "Marcus Kane", "phone": "+1 (212) 555-0183", "status": "off_duty", "assignedVehicle": "BMW 760i"},
-]
+def _require_org(request):
+    org = resolve_user_organization(request)
+    if not org:
+        return None, Response({"error": "Active organization context required."}, status=status.HTTP_403_FORBIDDEN)
+    return org, None
 
 
 # ──────────── Dining & POS Views ────────────
 
 class DiningTablesView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsDiningStaff]
 
     def get(self, request, pk=None):
+        qs = DiningTable.objects.for_user(request.user).select_related('section', 'current_server')
         if pk:
-            for table in DINING_TABLES:
-                if table["id"] == pk:
-                    return Response(table)
-            return Response({"error": "Table not found"}, status=404)
-        return Response(DINING_TABLES)
+            table = qs.filter(id=pk).first() if _is_uuid(pk) else qs.filter(table_number=pk).first()
+            if not table:
+                return Response({"error": "Table not found"}, status=status.HTTP_404_NOT_FOUND)
+            return Response(serialize_dining_table(table))
+        return Response([serialize_dining_table(t) for t in qs])
 
     def post(self, request):
+        org, err = _require_org(request)
+        if err:
+            return err
         data = request.data
-        new_id = f"tbl-{len(DINING_TABLES) + 1}"
-        new_table = {
-            "id": data.get("id", new_id),
-            "tableNumber": data.get("tableNumber", f"T-{len(DINING_TABLES) + 1:02d}"),
-            "section": data.get("section", "Main Dining Hall"),
-            "capacity": int(data.get("capacity", 4)),
-            "status": data.get("status", "available"),
-            "currentServer": data.get("currentServer", "Staff"),
-        }
-        DINING_TABLES.append(new_table)
-        return Response(new_table, status=status.HTTP_201_CREATED)
+        section_name = data.get("section", "Main Dining Hall")
+        section_code = section_name.lower().replace(" ", "-")[:32]
+        section, _ = DiningSection.objects.get_or_create(
+            organization=org,
+            code=section_code,
+            defaults={"name": section_name},
+        )
+        table_num = data.get("tableNumber") or f"T-{DiningTable.objects.filter(organization=org).count() + 1:02d}"
+        if DiningTable.objects.filter(organization=org, table_number=table_num).exists():
+            return Response({"error": f"Table {table_num} already exists."}, status=status.HTTP_400_BAD_REQUEST)
+        table = DiningTable.objects.create(
+            organization=org,
+            table_number=table_num,
+            section=section,
+            capacity=int(data.get("capacity", 4)),
+            status=data.get("status", "available"),
+        )
+        return Response(serialize_dining_table(table), status=status.HTTP_201_CREATED)
 
     def patch(self, request, pk=None):
-        for table in DINING_TABLES:
-            if table["id"] == pk:
-                table["status"] = request.data.get("status", table["status"])
-                if "tableNumber" in request.data:
-                    table["tableNumber"] = request.data.get("tableNumber")
-                if "section" in request.data:
-                    table["section"] = request.data.get("section")
-                if "capacity" in request.data:
-                    table["capacity"] = int(request.data.get("capacity"))
-                if "currentServer" in request.data:
-                    table["currentServer"] = request.data.get("currentServer")
-                return Response(table)
-        return Response({"error": "Table not found"}, status=404)
+        qs = DiningTable.objects.for_user(request.user)
+        table = qs.filter(id=pk).first() if _is_uuid(pk) else qs.filter(table_number=pk).first()
+        if not table:
+            return Response({"error": "Table not found"}, status=status.HTTP_404_NOT_FOUND)
+        if "status" in request.data:
+            table.status = request.data["status"]
+        if "tableNumber" in request.data:
+            table.table_number = request.data["tableNumber"]
+        if "capacity" in request.data:
+            table.capacity = int(request.data["capacity"])
+        if "section" in request.data:
+            sec_name = request.data["section"]
+            sec, _ = DiningSection.objects.get_or_create(
+                organization=table.organization,
+                code=sec_name.lower().replace(" ", "-")[:32],
+                defaults={"name": sec_name},
+            )
+            table.section = sec
+        table.save()
+        return Response(serialize_dining_table(table))
 
     def put(self, request, pk=None):
         return self.patch(request, pk)
 
     def delete(self, request, pk=None):
-        global DINING_TABLES
-        initial_len = len(DINING_TABLES)
-        DINING_TABLES = [t for t in DINING_TABLES if t["id"] != pk]
-        if len(DINING_TABLES) < initial_len:
-            return Response({"message": f"Table {pk} removed successfully."}, status=status.HTTP_200_OK)
-        return Response({"error": "Table not found"}, status=status.HTTP_404_NOT_FOUND)
+        qs = DiningTable.objects.for_user(request.user)
+        table = qs.filter(id=pk).first() if _is_uuid(pk) else qs.filter(table_number=pk).first()
+        if not table:
+            return Response({"error": "Table not found"}, status=status.HTTP_404_NOT_FOUND)
+        table.delete()
+        return Response({"message": f"Table {pk} removed successfully."}, status=status.HTTP_200_OK)
 
 
 class MenuItemsView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsDiningStaff]
 
     def get(self, request, pk=None):
+        qs = MenuItem.objects.for_user(request.user).select_related('category')
         if pk:
-            for item in MENU_ITEMS:
-                if item["id"] == pk:
-                    return Response(item)
-            return Response({"error": "Item not found"}, status=404)
+            item = qs.filter(id=pk).first() if _is_uuid(pk) else qs.filter(code=pk).first()
+            if not item:
+                return Response({"error": "Item not found"}, status=status.HTTP_404_NOT_FOUND)
+            return Response(serialize_menu_item(item))
         category = request.query_params.get("category")
-        items = [i for i in MENU_ITEMS if (not category or i["category"].lower() == category.lower())]
-        return Response(items)
+        if category:
+            qs = qs.filter(category__name__iexact=category)
+        return Response([serialize_menu_item(i) for i in qs])
 
     def post(self, request):
+        org, err = _require_org(request)
+        if err:
+            return err
         data = request.data
-        new_id = f"item-{len(MENU_ITEMS) + 1}"
-        new_item = {
-            "id": data.get("id", new_id),
-            "name": data.get("name", "New Dish"),
-            "category": data.get("category", "Mains"),
-            "price": float(data.get("price", 25.0)),
-            "station": data.get("station", "grill"),
-            "isAvailable": bool(data.get("isAvailable", True)),
-        }
-        MENU_ITEMS.append(new_item)
-        return Response(new_item, status=status.HTTP_201_CREATED)
+        cat_name = data.get("category", "Mains")
+        cat_code = cat_name.lower().replace(" ", "-")[:32]
+        category, _ = MenuCategory.objects.get_or_create(
+            organization=org,
+            code=cat_code,
+            defaults={"name": cat_name},
+        )
+        name = data.get("name", "New Dish")
+        code = f"{name.lower().replace(' ', '-')[:48]}-{uuid.uuid4().hex[:6]}"
+        item = MenuItem.objects.create(
+            organization=org,
+            name=name,
+            code=code,
+            category=category,
+            price=Decimal(str(data.get("price", 25.00))),
+            station=data.get("station", "grill"),
+            is_available=bool(data.get("isAvailable", True)),
+        )
+        return Response(serialize_menu_item(item), status=status.HTTP_201_CREATED)
 
     def patch(self, request, pk=None):
-        for item in MENU_ITEMS:
-            if item["id"] == pk:
-                if "name" in request.data:
-                    item["name"] = request.data.get("name")
-                if "category" in request.data:
-                    item["category"] = request.data.get("category")
-                if "price" in request.data:
-                    item["price"] = float(request.data.get("price"))
-                if "station" in request.data:
-                    item["station"] = request.data.get("station")
-                if "isAvailable" in request.data:
-                    item["isAvailable"] = bool(request.data.get("isAvailable"))
-                return Response(item)
-        return Response({"error": "Item not found"}, status=404)
+        qs = MenuItem.objects.for_user(request.user)
+        item = qs.filter(id=pk).first() if _is_uuid(pk) else qs.filter(code=pk).first()
+        if not item:
+            return Response({"error": "Item not found"}, status=status.HTTP_404_NOT_FOUND)
+        if "name" in request.data:
+            item.name = request.data["name"]
+        if "category" in request.data:
+            cat_name = request.data["category"]
+            cat, _ = MenuCategory.objects.get_or_create(
+                organization=item.organization,
+                code=cat_name.lower().replace(" ", "-")[:32],
+                defaults={"name": cat_name},
+            )
+            item.category = cat
+        if "price" in request.data:
+            item.price = Decimal(str(request.data["price"]))
+        if "station" in request.data:
+            item.station = request.data["station"]
+        if "isAvailable" in request.data:
+            item.is_available = bool(request.data["isAvailable"])
+        item.save()
+        return Response(serialize_menu_item(item))
 
     def put(self, request, pk=None):
         return self.patch(request, pk)
 
     def delete(self, request, pk=None):
-        global MENU_ITEMS
-        initial_len = len(MENU_ITEMS)
-        MENU_ITEMS = [i for i in MENU_ITEMS if i["id"] != pk]
-        if len(MENU_ITEMS) < initial_len:
-            return Response({"message": f"Menu item {pk} deleted."}, status=status.HTTP_200_OK)
-        return Response({"error": "Item not found"}, status=status.HTTP_404_NOT_FOUND)
+        qs = MenuItem.objects.for_user(request.user)
+        item = qs.filter(id=pk).first() if _is_uuid(pk) else qs.filter(code=pk).first()
+        if not item:
+            return Response({"error": "Item not found"}, status=status.HTTP_404_NOT_FOUND)
+        item.delete()
+        return Response({"message": f"Menu item {pk} deleted."}, status=status.HTTP_200_OK)
 
 
 class DiningOrdersView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsDiningStaff]
 
     def post(self, request):
         return DiningOrderKOTView().post(request)
 
 
 class DiningOrderKOTView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsDiningStaff]
 
     def post(self, request):
-        data = request.data
-        items = data.get("items", [])
-        kot_id = f"kot-{len(KOT_ORDERS)+1}"
-        new_kot = {
-            "id": kot_id,
-            "ticketNumber": f"KOT-{8800 + len(KOT_ORDERS) + 1}",
-            "tableNumber": data.get("tableNumber") or data.get("tableId", "T-01"),
-            "roomNumber": data.get("roomNumber", ""),
-            "serverName": data.get("serverName", "Julian Rios"),
-            "guestCount": data.get("guestCount", 2),
-            "station": data.get("station", "grill"),
-            "status": "preparing",
-            "items": [
-                {
-                    "itemId": f"item-{idx+1}",
-                    "menuItemId": it.get("menuItemId", f"item-{idx+1}"),
-                    "name": it.get("name", f"Menu Dish #{idx+1}"),
-                    "quantity": it.get("quantity", 1),
-                    "specialInstructions": it.get("specialInstructions", ""),
-                    "station": it.get("station", "grill"),
-                    "status": "preparing",
-                }
-                for idx, it in enumerate(items)
-            ] if items else [
-                {"itemId": "item-1", "name": "Wagyu Ribeye Steak (8oz)", "quantity": 1, "specialInstructions": "Medium-Rare", "station": "grill", "status": "preparing"}
-            ],
-            "createdAt": datetime.now(timezone.utc).isoformat(),
-        }
-        KOT_ORDERS.insert(0, new_kot)
-
-        # Broadcast via Channel Layer
-        try:
-            from asgiref.sync import async_to_sync
-            from channels.layers import get_channel_layer
-            channel_layer = get_channel_layer()
-            if channel_layer:
-                async_to_sync(channel_layer.group_send)(
-                    "global",
-                    {"type": "broadcast.message", "channel": "kot", "payload": {"event": "KOT_ORDER_FIRED", "data": new_kot}}
-                )
-                async_to_sync(channel_layer.group_send)(
-                    "kot_prop-001",
-                    {"type": "kot_order_fired", "data": new_kot}
-                )
-        except Exception:
-            pass
-
-        return Response(new_kot, status=status.HTTP_201_CREATED)
+        org, err = _require_org(request)
+        if err:
+            return err
+        _, serialized = KOTService.create_kot(org, request.user, request.data)
+        return Response(serialized, status=status.HTTP_201_CREATED)
 
 
 class DiningOrderFolioView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsDiningStaff]
 
+    @transaction.atomic
     def post(self, request):
-        from apps.rooms.models import Room
-        from apps.billing.models import Folio
-        from apps.billing.services import ChargeEventService
+        room_number = request.data.get("roomNumber")
+        if not room_number:
+            return Response({"error": "roomNumber is required."}, status=status.HTTP_400_BAD_REQUEST)
 
-        room_number = request.data.get("roomNumber", "501")
-        amount = float(request.data.get("amount", 185.00))
-        tip = float(request.data.get("tip", 0.00))
-        order_number = request.data.get("orderNumber", f"ORD-{int(datetime.now(timezone.utc).timestamp())}")
-        total = round(amount + tip, 2)
+        amount = Decimal(str(request.data.get("amount", "0.00")))
+        tip = Decimal(str(request.data.get("tip", "0.00")))
+        if amount <= Decimal('0.00'):
+            return Response({"error": "amount must be greater than zero."}, status=status.HTTP_400_BAD_REQUEST)
 
-        room = Room.objects.filter(room_number=room_number).first()
+        order_number = request.data.get("orderNumber") or f"ORD-{int(datetime.now(dt_timezone.utc).timestamp())}"
+        total = (amount + tip).quantize(Decimal('0.01'))
+
+        room = Room.objects.filter(property__organization=resolve_user_organization(request), room_number=room_number).first()
         folio = None
         if room:
-            folio = Folio.objects.filter(reservation__reservation_rooms__allocated_room=room, status='OPEN').first()
+            folio = Folio.objects.for_user(request.user).filter(
+                reservation__reservation_rooms__allocated_room=room,
+                status='OPEN',
+            ).first()
             if not folio:
-                folio = Folio.objects.filter(status='OPEN').first()
-        else:
-            folio = Folio.objects.filter(status='OPEN').first()
+                folio = Folio.objects.for_user(request.user).filter(property=room.property, status='OPEN').first()
+        if not folio:
+            folio = Folio.objects.for_user(request.user).filter(status='OPEN').first()
 
-        folio_id = str(folio.id) if folio else f"fol-{uuid.uuid4().hex[:8]}"
-
-        if folio:
-            ChargeEventService.post_charge_event(
-                folio=folio,
-                source='RESTAURANT',
-                description=f"Dining Check #{order_number} (Food & Beverage + Gratuity)",
-                amount=amount,
-                tax_amount=tip,
-                posted_by=request.user if request.user.is_authenticated else None
+        if not folio:
+            return Response(
+                {"success": False, "error": f"No open folio found for Room {room_number}."},
+                status=status.HTTP_404_NOT_FOUND,
             )
+
+        ChargeEventService.post_charge_event(
+            folio=folio,
+            source='POS_RESTAURANT',
+            description=f"Dining Check #{order_number} (Food & Beverage + Gratuity)",
+            amount=amount,
+            tax_amount=tip,
+            posted_by=request.user,
+        )
 
         return Response({
             "success": True,
-            "folioId": folio_id,
+            "folioId": str(folio.id),
             "roomNumber": room_number,
-            "totalCharged": total,
+            "totalCharged": float(total),
             "orderNumber": order_number,
-            "message": f"Successfully posted ${total:.2f} to Room {room_number} folio."
+            "message": f"Successfully posted ${total:.2f} to Room {room_number} folio.",
         })
 
 
 class PostOrderToRoomView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsDiningStaff]
 
     def post(self, request, order_id=None):
         return DiningOrderFolioView().post(request)
 
 
 class KOTOrdersView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsDiningStaff]
 
     def get(self, request, pk=None):
+        qs = KOTTicket.objects.for_user(request.user).select_related('station', 'order').prefetch_related('items__order_item__menu_item')
         if pk:
-            for o in KOT_ORDERS:
-                if o["id"] == pk or o.get("ticketNumber") == pk:
-                    return Response(o)
-            return Response({"error": "Order not found"}, status=404)
+            ticket = qs.filter(id=pk).first() if _is_uuid(pk) else qs.filter(ticket_number=pk).first()
+            if not ticket:
+                return Response({"error": "Order not found"}, status=status.HTTP_404_NOT_FOUND)
+            return Response(KOTService.serialize_ticket(ticket))
         station = request.query_params.get("station")
         status_filter = request.query_params.get("status")
-        orders = [
-            o for o in KOT_ORDERS
-            if (not station or station.lower() in ('all', '') or o.get("station", "").lower() == station.lower())
-            and (not status_filter or status_filter.lower() in ('all', '') or o.get("status", "").lower() == status_filter.lower())
-        ]
-        return Response(orders)
+        if station and station.lower() not in ('all', ''):
+            qs = qs.filter(station__code__iexact=station)
+        if status_filter and status_filter.lower() not in ('all', ''):
+            qs = qs.filter(status__iexact=status_filter)
+        return Response([KOTService.serialize_ticket(t) for t in qs])
 
     def post(self, request):
         return DiningOrderKOTView().post(request)
 
     def patch(self, request, pk=None):
-        for o in KOT_ORDERS:
-            if o["id"] == pk or o.get("ticketNumber") == pk:
-                if "status" in request.data:
-                    o["status"] = request.data["status"]
-                if "priority" in request.data:
-                    o["priority"] = request.data["priority"]
-                try:
-                    from asgiref.sync import async_to_sync
-                    from channels.layers import get_channel_layer
-                    channel_layer = get_channel_layer()
-                    if channel_layer:
-                        async_to_sync(channel_layer.group_send)(
-                            "global",
-                            {"type": "broadcast.message", "channel": "kot", "payload": {"event": "KOT_STATUS_CHANGED", "data": o}}
-                        )
-                        async_to_sync(channel_layer.group_send)(
-                            "kot_prop-001",
-                            {"type": "kot_status_changed", "data": o}
-                        )
-                except Exception:
-                    pass
-                return Response(o)
-        return Response({"error": "Order not found"}, status=404)
+        qs = KOTTicket.objects.for_user(request.user).select_related('station', 'order')
+        ticket = qs.filter(id=pk).first() if _is_uuid(pk) else qs.filter(ticket_number=pk).first()
+        if not ticket:
+            return Response({"error": "Order not found"}, status=status.HTTP_404_NOT_FOUND)
+
+        with transaction.atomic():
+            ticket = KOTTicket.objects.select_for_update().get(pk=ticket.pk)
+            if "status" in request.data:
+                ticket.status = request.data["status"]
+                if ticket.status == 'acknowledged' and not ticket.acknowledged_at:
+                    ticket.acknowledged_at = timezone.now()
+                    ticket.acknowledged_by = request.user
+                elif ticket.status == 'completed' and not ticket.completed_at:
+                    ticket.completed_at = timezone.now()
+                    ticket.completed_by = request.user
+            if "priority" in request.data:
+                ticket.priority = request.data["priority"]
+            ticket.save()
+            serialized = KOTService.serialize_ticket(ticket)
+            OperationalEventService.emit(
+                organization=ticket.organization,
+                channel='kot',
+                event_type='KOT_STATUS_CHANGED',
+                entity_type='KOTTicket',
+                entity_id=ticket.id,
+                payload=serialized,
+            )
+        return Response(serialized)
 
 
 class KOTOrderItemStatusView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsDiningStaff]
 
     def patch(self, request, pk=None, item_id=None):
-        for o in KOT_ORDERS:
-            if o["id"] == pk or o.get("ticketNumber") == pk:
-                for it in o.get("items", []):
-                    if it.get("itemId") == item_id or it.get("menuItemId") == item_id or str(it.get("id")) == str(item_id):
-                        it["status"] = request.data.get("status", "done")
-                        return Response({"success": True, "ticket": o, "item": it})
-                return Response({"success": True, "ticket": o, "message": f"Item {item_id} status updated."})
-        return Response({"error": "Ticket not found"}, status=404)
+        qs = KOTTicket.objects.for_user(request.user)
+        ticket = qs.filter(id=pk).first() if _is_uuid(pk) else qs.filter(ticket_number=pk).first()
+        if not ticket:
+            return Response({"error": "Ticket not found"}, status=status.HTTP_404_NOT_FOUND)
+        kot_item = ticket.items.filter(id=item_id).first() if _is_uuid(item_id) else ticket.items.filter(order_item__menu_item_id=item_id).first()
+        if kot_item:
+            kot_item.status = request.data.get("status", "ready")
+            if kot_item.status in ('ready', 'completed'):
+                kot_item.completed_at = timezone.now()
+                kot_item.prepared_by = request.user
+            kot_item.save()
+        serialized = KOTService.serialize_ticket(ticket)
+        return Response({"success": True, "ticket": serialized})
 
 
 class CancelKOTOrderView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsDiningStaff]
 
     def post(self, request, pk=None):
-        for o in KOT_ORDERS:
-            if o["id"] == pk or o.get("ticketNumber") == pk:
-                o["status"] = "cancelled"
-                o["cancelReason"] = request.data.get("reason", "Cancelled by kitchen")
-                return Response({"message": f"KOT {o['ticketNumber']} cancelled.", "cancelledOrder": o})
-        return Response({"error": "Order not found"}, status=404)
+        qs = KOTTicket.objects.for_user(request.user)
+        ticket = qs.filter(id=pk).first() if _is_uuid(pk) else qs.filter(ticket_number=pk).first()
+        if not ticket:
+            return Response({"error": "Order not found"}, status=status.HTTP_404_NOT_FOUND)
+        with transaction.atomic():
+            ticket.status = 'cancelled'
+            reason = request.data.get("reason", "Cancelled by kitchen")
+            ticket.special_instructions = f"{ticket.special_instructions}\n[CANCELLED: {reason}]".strip()
+            ticket.save(update_fields=['status', 'special_instructions', 'updated_at'])
+            serialized = KOTService.serialize_ticket(ticket)
+            OperationalEventService.emit(
+                organization=ticket.organization,
+                channel='kot',
+                event_type='KOT_CANCELLED',
+                entity_type='KOTTicket',
+                entity_id=ticket.id,
+                payload=serialized,
+            )
+        return Response({"message": f"KOT {ticket.ticket_number} cancelled.", "cancelledOrder": serialized})
+
+
+class KOTEventsReplayView(APIView):
+    """Reconnect recovery endpoint: returns durable OperationalEvents after a given sequence number."""
+    permission_classes = [permissions.IsAuthenticated, IsDiningStaff]
+
+    def get(self, request):
+        since = int(request.query_params.get("since", 0))
+        channel = request.query_params.get("channel", "kot")
+        events = OperationalEvent.objects.for_user(request.user).filter(
+            channel=channel,
+            sequence_number__gt=since,
+        ).order_by('sequence_number')[:200]
+        return Response([
+            {
+                "eventId": str(e.id),
+                "sequenceNumber": e.sequence_number,
+                "channel": e.channel,
+                "event": e.event_type,
+                "data": e.payload,
+                "createdAt": e.created_at.isoformat(),
+            }
+            for e in events
+        ])
 
 
 # ──────────── Housekeeping Views ────────────
 
 class HousekeepingTasksView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsHousekeepingStaff]
 
     def get(self, request):
+        qs = HousekeepingTask.objects.for_user(request.user).select_related('room__floor', 'room__room_type', 'task_type', 'assigned_to')
         status_filter = request.query_params.get("status")
-        tasks = [t for t in HOUSEKEEPING_TASKS if (not status_filter or t["status"] == status_filter)]
-        return Response(tasks)
+        if status_filter:
+            qs = qs.filter(status=status_filter)
+        return Response([serialize_housekeeping_task(t) for t in qs])
 
     def post(self, request):
+        org, err = _require_org(request)
+        if err:
+            return err
         data = request.data
-        new_id = f"hk-{len(HOUSEKEEPING_TASKS) + 1}"
-        new_task = {
-            "id": data.get("id", new_id),
-            "roomNumber": data.get("roomNumber", "101"),
-            "floorNumber": int(data.get("floorNumber", 1)),
-            "roomTypeName": data.get("roomTypeName", "Deluxe King"),
-            "taskType": data.get("taskType", "turnover"),
-            "status": data.get("status", "dirty"),
-            "priority": data.get("priority", "medium"),
-            "assignedAttendantName": data.get("assignedAttendantName", "Staff Member"),
-            "assignedTo": data.get("assignedAttendantName", "Staff Member"),
-            "startedAt": datetime.now(timezone.utc).isoformat(),
-            "checklist": data.get("checklist", [
-                {"id": "c1", "task": "Strip bed linens & replace with fresh 400TC cotton", "completed": False},
-                {"id": "c2", "task": "Disinfect bathroom vanities & restock amenities", "completed": False},
-                {"id": "c3", "task": "Vacuum floors & inspect climate thermostat", "completed": False},
-                {"id": "c4", "task": "Restock complimentary mineral water & coffee pods", "completed": False},
-            ]),
-        }
-        HOUSEKEEPING_TASKS.insert(0, new_task)
-        return Response(new_task, status=status.HTTP_201_CREATED)
+        room_id = data.get("roomId")
+        room_number = data.get("roomNumber")
+        room_qs = Room.objects.filter(property__organization=org)
+        room = room_qs.filter(id=room_id).first() if room_id and _is_uuid(room_id) else room_qs.filter(room_number=room_number).first()
+        if not room:
+            return Response({"error": "Valid roomId or roomNumber in your organization is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        task_code = (data.get("taskType") or "turnover").lower()
+        task_type, _ = HousekeepingTaskType.objects.get_or_create(
+            organization=org,
+            code=task_code,
+            defaults={"name": task_code.replace("_", " ").title()},
+        )
+        default_checklist = data.get("checklist") or [
+            {"id": "c1", "task": "Strip bed linens & replace with fresh 400TC cotton", "completed": False},
+            {"id": "c2", "task": "Disinfect bathroom vanities & restock amenities", "completed": False},
+            {"id": "c3", "task": "Vacuum floors & inspect climate thermostat", "completed": False},
+            {"id": "c4", "task": "Restock complimentary mineral water & coffee pods", "completed": False},
+        ]
+        task = HousekeepingTask.objects.create(
+            organization=org,
+            room=room,
+            task_type=task_type,
+            status=data.get("status", "dirty"),
+            priority=data.get("priority", "medium"),
+            checklist=default_checklist,
+            started_at=timezone.now(),
+        )
+        return Response(serialize_housekeeping_task(task), status=status.HTTP_201_CREATED)
 
     def patch(self, request, pk=None):
-        for t in HOUSEKEEPING_TASKS:
-            if t["id"] == pk:
-                t["status"] = request.data.get("status", t["status"])
-                if "notes" in request.data:
-                    t["notes"] = request.data.get("notes")
-                if "checklist" in request.data:
-                    checklist_payload = request.data.get("checklist")
-                    if isinstance(checklist_payload, list):
-                        t["checklist"] = checklist_payload
-                return Response(t)
-        return Response({"error": "Task not found"}, status=404)
+        task = HousekeepingTask.objects.for_user(request.user).filter(id=pk).first() if _is_uuid(pk) else None
+        if not task:
+            return Response({"error": "Task not found"}, status=status.HTTP_404_NOT_FOUND)
+        updated = HousekeepingService.update_task_status(
+            task,
+            new_status=request.data.get("status"),
+            notes=request.data.get("notes"),
+            checklist=request.data.get("checklist"),
+        )
+        return Response(serialize_housekeeping_task(updated))
 
 
 class HousekeepingChecklistView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsHousekeepingStaff]
 
     def post(self, request, pk=None):
-        for t in HOUSEKEEPING_TASKS:
-            if t["id"] == pk:
-                checklist_payload = request.data.get("checklist", {})
-                if isinstance(checklist_payload, list):
-                    t["checklist"] = checklist_payload
-                elif isinstance(checklist_payload, dict) and isinstance(t.get("checklist"), list):
-                    for item in t["checklist"]:
-                        if item.get("id") in checklist_payload:
-                            item["completed"] = bool(checklist_payload[item["id"]])
-                t["status"] = request.data.get("status", t.get("status", "inspection"))
-                return Response(t)
-        return Response({"error": "Task not found"}, status=404)
+        task = HousekeepingTask.objects.for_user(request.user).filter(id=pk).first() if _is_uuid(pk) else None
+        if not task:
+            return Response({"error": "Task not found"}, status=status.HTTP_404_NOT_FOUND)
+        updated = HousekeepingService.update_task_status(
+            task,
+            new_status=request.data.get("status", "inspection"),
+            checklist=request.data.get("checklist", {}),
+        )
+        return Response(serialize_housekeeping_task(updated))
 
 
 class LostAndFoundView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsHousekeepingStaff]
 
     def get(self, request):
+        qs = LostAndFoundItem.objects.for_user(request.user).select_related('found_by')
         status_filter = request.query_params.get("status")
-        items = [i for i in LOST_AND_FOUND if (not status_filter or i["status"] == status_filter)]
-        return Response(items)
+        if status_filter:
+            qs = qs.filter(status=status_filter)
+        return Response([serialize_lost_found(i) for i in qs])
 
     def post(self, request):
-        item = request.data
-        item["id"] = f"lf-{len(LOST_AND_FOUND)+1}"
-        item["dateFound"] = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        LOST_AND_FOUND.insert(0, item)
-        return Response(item, status=status.HTTP_201_CREATED)
+        org, err = _require_org(request)
+        if err:
+            return err
+        data = request.data
+        item = LostAndFoundItem.objects.create(
+            organization=org,
+            item_id=f"LF-{uuid.uuid4().hex[:6].upper()}",
+            description=data.get("itemDescription") or data.get("description", "Found Item"),
+            category=(data.get("category") or "other").lower(),
+            location_found=data.get("locationFound") or data.get("foundLocation", "Lobby"),
+            found_by=request.user,
+            status="found",
+        )
+        return Response(serialize_lost_found(item), status=status.HTTP_201_CREATED)
 
 
 class LostAndFoundClaimView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsHousekeepingStaff]
 
     def post(self, request, pk=None):
-        for item in LOST_AND_FOUND:
-            if item.get("id") == pk:
-                item["status"] = "claimed"
-                item["claimantName"] = request.data.get("claimantName", "Verified Guest")
-                item["verifiedBy"] = request.data.get("verifiedBy", "Front Desk Staff")
-                item["claimedAt"] = datetime.now(timezone.utc).isoformat()
-                return Response({
-                    "status": "claimed",
-                    "message": f"Article {item.get('itemDescription', pk)} released to {item['claimantName']}.",
-                    "item": item
-                })
+        qs = LostAndFoundItem.objects.for_user(request.user)
+        item = qs.filter(id=pk).first() if _is_uuid(pk) else qs.filter(item_id=pk).first()
+        if not item:
+            return Response({"error": "Lost and found item not found"}, status=status.HTTP_404_NOT_FOUND)
+        item.status = "claimed"
+        item.claimed_guest_name = request.data.get("claimantName", "Verified Guest")
+        item.verified_by = request.user
+        item.claimed_at = timezone.now()
+        item.save(update_fields=['status', 'claimed_guest_name', 'verified_by', 'claimed_at', 'updated_at'])
         return Response({
             "status": "claimed",
-            "message": f"Item {pk} claimed successfully.",
-            "claimantName": request.data.get("claimantName", "Lord Crawford"),
+            "message": f"Article {item.description} released to {item.claimed_guest_name}.",
+            "item": serialize_lost_found(item),
         })
 
 
 # ──────────── Maintenance Views ────────────
 
 class MaintenanceTicketsView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsMaintenanceStaff]
 
-    def get(self, request):
+    def get(self, request, pk=None):
+        qs = MaintenanceTicket.objects.for_user(request.user).select_related('room', 'category', 'assigned_to')
+        if pk:
+            ticket = qs.filter(id=pk).first() if _is_uuid(pk) else qs.filter(ticket_number=pk).first()
+            if not ticket:
+                return Response({"error": "Ticket not found"}, status=status.HTTP_404_NOT_FOUND)
+            return Response(serialize_maintenance_ticket(ticket))
         status_filter = request.query_params.get("status")
-        tickets = [t for t in MAINTENANCE_TICKETS if (not status_filter or t["status"] == status_filter)]
-        return Response(tickets)
+        if status_filter:
+            qs = qs.filter(status=status_filter)
+        return Response([serialize_maintenance_ticket(t) for t in qs])
 
     def post(self, request):
-        ticket = request.data
-        ticket["id"] = f"maint-{len(MAINTENANCE_TICKETS)+1}"
-        ticket["status"] = "open"
-        ticket["createdAt"] = datetime.now(timezone.utc).isoformat()
-        MAINTENANCE_TICKETS.insert(0, ticket)
-        return Response(ticket, status=status.HTTP_201_CREATED)
+        org, err = _require_org(request)
+        if err:
+            return err
+        data = request.data
+        prop = resolve_property(org, data.get("propertyId"))
+        if not prop:
+            return Response({"error": "No property found for organization."}, status=status.HTTP_400_BAD_REQUEST)
+
+        cat_code = (data.get("category") or "general").lower()[:32]
+        category, _ = MaintenanceCategory.objects.get_or_create(
+            organization=org,
+            code=cat_code,
+            defaults={"name": cat_code.title()},
+        )
+        room = None
+        if data.get("roomNumber"):
+            room = Room.objects.filter(property=prop, room_number=data["roomNumber"]).first()
+
+        ticket = MaintenanceTicket.objects.create(
+            organization=org,
+            property=prop,
+            room=room,
+            ticket_number=f"MNT-{uuid.uuid4().hex[:6].upper()}",
+            area=data.get("area", "Guest Room"),
+            title=data.get("title", "Maintenance Request"),
+            description=data.get("description", ""),
+            category=category,
+            priority=data.get("priority", "medium"),
+            status="open",
+            reported_by=request.user,
+        )
+        MaintenanceLog.objects.create(
+            organization=org,
+            ticket=ticket,
+            user=request.user,
+            action="Ticket created",
+            new_status="open",
+        )
+        return Response(serialize_maintenance_ticket(ticket), status=status.HTTP_201_CREATED)
 
     def patch(self, request, pk=None):
-        for t in MAINTENANCE_TICKETS:
-            if t["id"] == pk:
-                t["status"] = request.data.get("status", t["status"])
-                if "resolutionNotes" in request.data:
-                    t["resolutionNotes"] = request.data["resolutionNotes"]
-                return Response(t)
-        return Response({"error": "Ticket not found"}, status=404)
+        qs = MaintenanceTicket.objects.for_user(request.user)
+        ticket = qs.filter(id=pk).first() if _is_uuid(pk) else qs.filter(ticket_number=pk).first()
+        if not ticket:
+            return Response({"error": "Ticket not found"}, status=status.HTTP_404_NOT_FOUND)
+        old_status = ticket.status
+        if "status" in request.data:
+            ticket.status = request.data["status"]
+            if ticket.status == 'completed':
+                ticket.completed_at = timezone.now()
+        if "resolutionNotes" in request.data:
+            ticket.resolution_notes = request.data["resolutionNotes"]
+        ticket.save()
+        if old_status != ticket.status:
+            MaintenanceLog.objects.create(
+                organization=ticket.organization,
+                ticket=ticket,
+                user=request.user,
+                action="Status updated",
+                old_status=old_status,
+                new_status=ticket.status,
+                notes=ticket.resolution_notes,
+            )
+        return Response(serialize_maintenance_ticket(ticket))
 
 
 class AssignTechnicianView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsMaintenanceStaff]
 
     def post(self, request, pk=None):
-        for t in MAINTENANCE_TICKETS:
-            if t["id"] == pk:
-                t["assignedTechnician"] = request.data.get("technicianName", "Assigned Tech")
-                t["technicianId"] = request.data.get("technicianId")
-                t["status"] = "in_progress"
-                return Response(t)
-        return Response({"error": "Ticket not found"}, status=404)
+        qs = MaintenanceTicket.objects.for_user(request.user)
+        ticket = qs.filter(id=pk).first() if _is_uuid(pk) else qs.filter(ticket_number=pk).first()
+        if not ticket:
+            return Response({"error": "Ticket not found"}, status=status.HTTP_404_NOT_FOUND)
+        tech_id = request.data.get("technicianId")
+        if tech_id and _is_uuid(tech_id):
+            tech = User.objects.filter(organization=ticket.organization, id=tech_id).first()
+            if tech:
+                ticket.assigned_to = tech
+        ticket.status = "in_progress"
+        if not ticket.started_at:
+            ticket.started_at = timezone.now()
+        ticket.save()
+        MaintenanceLog.objects.create(
+            organization=ticket.organization,
+            ticket=ticket,
+            user=request.user,
+            action="Technician assigned",
+            new_status="in_progress",
+            notes=request.data.get("technicianName", ""),
+        )
+        return Response(serialize_maintenance_ticket(ticket))
 
 
 # ──────────── Transport & Fleet Views ────────────
 
 class TransportTripsView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsTransportStaff]
 
-    def get(self, request):
+    def get(self, request, pk=None):
+        qs = TransportTrip.objects.for_user(request.user).select_related('vehicle', 'driver__employee')
+        if pk:
+            trip = qs.filter(id=pk).first() if _is_uuid(pk) else qs.filter(trip_number=pk).first()
+            if not trip:
+                return Response({"error": "Trip not found"}, status=status.HTTP_404_NOT_FOUND)
+            return Response(serialize_transport_trip(trip))
         status_filter = request.query_params.get("status")
-        trips = [t for t in TRANSPORT_TRIPS if (not status_filter or t["status"] == status_filter)]
-        return Response(trips)
+        if status_filter:
+            qs = qs.filter(status=status_filter)
+        return Response([serialize_transport_trip(t) for t in qs])
 
     def post(self, request):
-        trip = request.data
-        trip["id"] = f"trip-{len(TRANSPORT_TRIPS)+1}"
-        trip["status"] = "assigned"
-        TRANSPORT_TRIPS.insert(0, trip)
-        return Response(trip, status=status.HTTP_201_CREATED)
+        org, err = _require_org(request)
+        if err:
+            return err
+        data = request.data
+        prop = resolve_property(org, data.get("propertyId"))
+        if not prop:
+            return Response({"error": "No property found for organization."}, status=status.HTTP_400_BAD_REQUEST)
+        trip = TransportTrip.objects.create(
+            organization=org,
+            property=prop,
+            trip_number=f"TRP-{uuid.uuid4().hex[:6].upper()}",
+            guest_name=data.get("guestName", "Guest"),
+            room_number=data.get("roomNumber", ""),
+            pickup_location=data.get("pickupLocation", prop.name),
+            dropoff_location=data.get("dropoffLocation", "Airport"),
+            pickup_time=data.get("pickupTime") or timezone.now(),
+            passenger_count=int(data.get("passengerCount", 1)),
+            flight_number=data.get("flightNumber", ""),
+            status=data.get("status", "requested"),
+        )
+        return Response(serialize_transport_trip(trip), status=status.HTTP_201_CREATED)
 
     def patch(self, request, pk=None):
-        for t in TRANSPORT_TRIPS:
-            if t["id"] == pk:
-                t["status"] = request.data.get("status", t["status"])
-                return Response(t)
-        return Response({"error": "Trip not found"}, status=404)
+        qs = TransportTrip.objects.for_user(request.user)
+        trip = qs.filter(id=pk).first() if _is_uuid(pk) else qs.filter(trip_number=pk).first()
+        if not trip:
+            return Response({"error": "Trip not found"}, status=status.HTTP_404_NOT_FOUND)
+        if "status" in request.data:
+            trip.status = request.data["status"]
+        trip.save()
+        return Response(serialize_transport_trip(trip))
 
 
 class DispatchTripView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsTransportStaff]
 
     def post(self, request, pk=None):
-        for t in TRANSPORT_TRIPS:
-            if t["id"] == pk:
-                t["vehicleId"] = request.data.get("vehicleId")
-                t["driverId"] = request.data.get("driverId")
-                t["status"] = "assigned"
-                return Response(t)
-        return Response({"error": "Trip not found"}, status=404)
+        qs = TransportTrip.objects.for_user(request.user)
+        trip = qs.filter(id=pk).first() if _is_uuid(pk) else qs.filter(trip_number=pk).first()
+        if not trip:
+            return Response({"error": "Trip not found"}, status=status.HTTP_404_NOT_FOUND)
+        v_id = request.data.get("vehicleId")
+        d_id = request.data.get("driverId")
+        if v_id and _is_uuid(v_id):
+            trip.vehicle = TransportVehicle.objects.filter(organization=trip.organization, id=v_id).first()
+        if d_id and _is_uuid(d_id):
+            trip.driver = Driver.objects.filter(organization=trip.organization, id=d_id).first()
+        trip.status = "assigned"
+        trip.save()
+        return Response(serialize_transport_trip(trip))
 
 
 class TransportVehiclesView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsTransportStaff]
 
     def get(self, request):
-        return Response(TRANSPORT_VEHICLES)
+        qs = TransportVehicle.objects.for_user(request.user)
+        return Response([
+            {
+                "id": str(v.id),
+                "name": v.name,
+                "licensePlate": v.license_plate,
+                "category": v.category,
+                "capacity": v.capacity,
+                "status": v.status,
+            }
+            for v in qs
+        ])
 
 
 class TransportDriversView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsTransportStaff]
 
     def get(self, request):
-        return Response(DRIVERS)
+        qs = Driver.objects.for_user(request.user).select_related('employee', 'assigned_vehicle')
+        return Response([
+            {
+                "id": str(d.id),
+                "name": d.employee.full_name if d.employee else "",
+                "phone": d.phone,
+                "status": d.status,
+                "assignedVehicle": d.assigned_vehicle.name if d.assigned_vehicle else "",
+            }
+            for d in qs
+        ])
 
 
 # ──────────── Spa & Wellness Views ────────────
 
-SPA_SERVICES = [
-    {"id": "s-1", "propertyId": "prop-001", "category": "Massage", "name": "Royal Thai Herbal Poultice Massage", "durationMinutes": 90, "price": 210, "description": "Steamed medicinal herbs applied with acupressure"},
-    {"id": "s-2", "propertyId": "prop-001", "category": "Massage", "name": "Deep Tissue Muscle Relief", "durationMinutes": 60, "price": 175, "description": "Targeted myofascial release with organic arnica oils"},
-    {"id": "s-3", "propertyId": "prop-001", "category": "Ayurveda", "name": "Shirodhara Mind Calming Ritual", "durationMinutes": 75, "price": 240, "description": "Continuous stream of warm medicated herbal oil on the forehead"},
-    {"id": "s-4", "propertyId": "prop-001", "category": "Facial", "name": "Caviar Radiance Anti-Aging Facial", "durationMinutes": 60, "price": 195, "description": "Marine DNA extracts and collagen infusion"},
-]
-
-SPA_APPOINTMENTS = [
-    {"id": "apt-1", "propertyId": "prop-001", "guestName": "Elena Rostova", "roomNumber": "304", "serviceName": "Royal Thai Herbal Poultice Massage", "therapistName": "Maya Thorne", "scheduledDateTime": "2026-09-17 15:30", "durationMinutes": 90, "amount": 210, "status": "booked"},
-    {"id": "apt-2", "propertyId": "prop-001", "guestName": "Kenji Takahashi", "roomNumber": "412", "serviceName": "Deep Tissue Muscle Relief", "therapistName": "Sanjay Kumar", "scheduledDateTime": "2026-09-17 17:00", "durationMinutes": 60, "amount": 175, "status": "booked"},
-]
-
 class SpaServicesView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsSpaStaff]
 
     def get(self, request):
-        return Response(SPA_SERVICES)
+        qs = SpaService.objects.for_user(request.user)
+        return Response([serialize_spa_service(s) for s in qs])
 
 
 class SpaAppointmentsView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsSpaStaff]
 
     def get(self, request):
-        return Response(SPA_APPOINTMENTS)
+        qs = SpaAppointment.objects.for_user(request.user)
+        return Response([serialize_spa_appointment(a) for a in qs])
 
     def post(self, request):
-        apt = request.data
-        if "id" not in apt:
-            apt["id"] = f"apt-{len(SPA_APPOINTMENTS)+1}"
-        if "status" not in apt:
-            apt["status"] = "booked"
-        SPA_APPOINTMENTS.insert(0, apt)
-        return Response(apt, status=status.HTTP_201_CREATED)
+        org, err = _require_org(request)
+        if err:
+            return err
+        data = request.data
+        apt = SpaAppointment.objects.create(
+            organization=org,
+            property=resolve_property(org, data.get("propertyId")),
+            guest_name=data.get("guestName", "Guest"),
+            room_number=data.get("roomNumber", ""),
+            service_name=data.get("serviceName", "Spa Treatment"),
+            therapist_name=data.get("therapistName", ""),
+            scheduled_datetime=data.get("scheduledDateTime", ""),
+            duration_minutes=int(data.get("durationMinutes", 60)),
+            amount=Decimal(str(data.get("amount", 0))),
+            status=data.get("status", "booked"),
+        )
+        return Response(serialize_spa_appointment(apt), status=status.HTTP_201_CREATED)
 
     def patch(self, request, pk=None):
-        target_id = pk or request.data.get('id')
-        for apt in SPA_APPOINTMENTS:
-            if apt["id"] == target_id:
-                for k, v in request.data.items():
-                    apt[k] = v
-                return Response(apt)
-        return Response({"error": "Spa appointment not found"}, status=status.HTTP_404_NOT_FOUND)
+        target_id = pk or request.data.get("id")
+        apt = SpaAppointment.objects.for_user(request.user).filter(id=target_id).first() if _is_uuid(target_id) else None
+        if not apt:
+            return Response({"error": "Spa appointment not found"}, status=status.HTTP_404_NOT_FOUND)
+        if "status" in request.data:
+            apt.status = request.data["status"]
+        if "therapistName" in request.data:
+            apt.therapist_name = request.data["therapistName"]
+        apt.save()
+        return Response(serialize_spa_appointment(apt))
 
 
 # ──────────── Security Gate Views ────────────
 
-GATE_LOGS = [
-    {"id": "g-1", "propertyId": "prop-001", "visitorName": "Robert Langdon (Uber Chauffeur)", "purpose": "Guest", "hostOrDestination": "Lord Crawford (Room 501)", "entryTime": "20:15", "badgeNumber": "VIS-9021", "vehiclePlate": "NY-KLT-4921", "status": "inside"},
-    {"id": "g-2", "propertyId": "prop-001", "visitorName": "Metro Produce Logistics", "purpose": "Vendor / Delivery", "hostOrDestination": "Main Kitchen Loading Bay", "entryTime": "19:40", "exitTime": "20:10", "badgeNumber": "VND-3012", "vehiclePlate": "NJ-TRK-8819", "status": "exited"},
-    {"id": "g-3", "propertyId": "prop-001", "visitorName": "David K. (Elevator Service Tech)", "purpose": "Contractor", "hostOrDestination": "Engineering Basement", "entryTime": "18:30", "badgeNumber": "CON-1102", "vehiclePlate": "NY-VAN-2201", "status": "inside"},
-]
-
 class SecurityGateLogsView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsSecurityStaff]
 
     def get(self, request):
-        return Response(GATE_LOGS)
+        qs = SecurityGateLog.objects.for_user(request.user)
+        return Response([serialize_gate_log(g) for g in qs])
 
     def post(self, request):
-        log_entry = request.data
-        if "id" not in log_entry:
-            log_entry["id"] = f"g-{int(datetime.now(timezone.utc).timestamp())}"
-        if "status" not in log_entry:
-            log_entry["status"] = "inside"
-        if "badgeNumber" not in log_entry:
-            log_entry["badgeNumber"] = f"PASS-{len(GATE_LOGS)+1000}"
-        GATE_LOGS.insert(0, log_entry)
-        return Response(log_entry, status=status.HTTP_201_CREATED)
+        org, err = _require_org(request)
+        if err:
+            return err
+        data = request.data
+        entry = SecurityGateLog.objects.create(
+            organization=org,
+            property=resolve_property(org, data.get("propertyId")),
+            visitor_name=data.get("visitorName", "Visitor"),
+            purpose=data.get("purpose", "Guest"),
+            host_or_destination=data.get("hostOrDestination", ""),
+            entry_time=data.get("entryTime") or datetime.now(dt_timezone.utc).strftime("%H:%M"),
+            badge_number=data.get("badgeNumber") or f"PASS-{uuid.uuid4().hex[:5].upper()}",
+            vehicle_plate=data.get("vehiclePlate", ""),
+            status=data.get("status", "inside"),
+        )
+        return Response(serialize_gate_log(entry), status=status.HTTP_201_CREATED)
 
 
 class SecurityGateExitView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsSecurityStaff]
 
     def post(self, request, pk=None):
-        for entry in GATE_LOGS:
-            if entry["id"] == pk:
-                entry["status"] = "exited"
-                entry["exitTime"] = datetime.now(timezone.utc).strftime("%H:%M")
-                return Response(entry)
-        return Response({"error": "Gate log not found"}, status=404)
+        entry = SecurityGateLog.objects.for_user(request.user).filter(id=pk).first() if _is_uuid(pk) else None
+        if not entry:
+            return Response({"error": "Gate log not found"}, status=status.HTTP_404_NOT_FOUND)
+        entry.status = "exited"
+        entry.exit_time = datetime.now(dt_timezone.utc).strftime("%H:%M")
+        entry.save(update_fields=['status', 'exit_time', 'updated_at'])
+        return Response(serialize_gate_log(entry))
 
 
 # ──────────── Inventory & Procurement Views ────────────
 
-STOCK_ITEMS = [
-    {"id": "inv-1", "name": "Macallan 18 Single Malt Scotch", "category": "Bar Spirits", "currentStock": 8, "reorderPoint": 12, "unit": "Bottles (750ml)", "storeLocation": "Main Cellar Vault", "status": "low_stock"},
-    {"id": "inv-2", "name": "Bulgari White Tea Luxury Shampoo 75ml", "category": "Guest Amenities", "currentStock": 450, "reorderPoint": 200, "unit": "Pieces", "storeLocation": "Housekeeping Central Store", "status": "optimal"},
-    {"id": "inv-3", "name": "Egyptian Cotton Bath Sheets (White)", "category": "Linens", "currentStock": 120, "reorderPoint": 80, "unit": "Sheets", "storeLocation": "Laundry Warehouse", "status": "optimal"},
-    {"id": "inv-4", "name": "HVAC Blower Motor Fan Belts #A42", "category": "Engineering Spares", "currentStock": 2, "reorderPoint": 6, "unit": "Units", "storeLocation": "Engineering Workshop", "status": "reorder_required"},
-    {"id": "inv-5", "name": "Australian Wagyu Striploin MB9+", "category": "F&B Provisions", "currentStock": 14, "reorderPoint": 20, "unit": "Kilograms", "storeLocation": "Walk-In Meat Chiller", "status": "low_stock"},
-]
-
 class InventoryStockView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsPropertyStaffOrAdmin]
 
     def get(self, request):
-        return Response(STOCK_ITEMS)
+        qs = StockItem.objects.for_user(request.user).select_related('category')
+        return Response([serialize_stock_item(i) for i in qs])
 
     def post(self, request):
-        item = request.data
-        if "id" not in item:
-            item["id"] = f"inv-{len(STOCK_ITEMS)+1}"
-        STOCK_ITEMS.append(item)
-        return Response(item, status=status.HTTP_201_CREATED)
+        org, err = _require_org(request)
+        if err:
+            return err
+        data = request.data
+        cat_name = data.get("category", "General")
+        cat_code = cat_name.lower().replace(" ", "-")[:32]
+        cat, _ = StockCategory.objects.get_or_create(
+            organization=org,
+            code=cat_code,
+            defaults={"name": cat_name},
+        )
+        item = StockItem.objects.create(
+            organization=org,
+            property=resolve_property(org, data.get("propertyId")),
+            sku=data.get("sku") or f"SKU-{uuid.uuid4().hex[:6].upper()}",
+            name=data.get("name", "Stock Item"),
+            category=cat,
+            unit=data.get("unit", "Units"),
+            current_stock=Decimal(str(data.get("currentStock", 0))),
+            reorder_point=Decimal(str(data.get("reorderPoint", 10))),
+            unit_cost=Decimal(str(data.get("unitCost", 0))),
+            store_location=data.get("storeLocation", ""),
+        )
+        item.sync_status()
+        item.save(update_fields=['status'])
+        return Response(serialize_stock_item(item), status=status.HTTP_201_CREATED)
 
     def patch(self, request, pk=None):
-        target_id = pk or request.data.get('id') or request.data.get('itemId')
-        for item in STOCK_ITEMS:
-            if item["id"] == target_id:
-                if "currentStock" in request.data:
-                    item["currentStock"] = int(request.data["currentStock"])
-                if "status" in request.data:
-                    item["status"] = request.data["status"]
-                return Response(item)
-        return Response({"error": "Stock item not found"}, status=status.HTTP_404_NOT_FOUND)
+        org, err = _require_org(request)
+        if err:
+            return err
+        target_id = pk or request.data.get("id") or request.data.get("itemId")
+        if not target_id or not _is_uuid(target_id):
+            return Response({"error": "Stock item not found"}, status=status.HTTP_404_NOT_FOUND)
+        item = InventoryService.adjust_stock(
+            organization=org,
+            item_id=target_id,
+            new_stock=request.data.get("currentStock"),
+            delta=request.data.get("delta"),
+            reason=request.data.get("reason", "Manual adjustment"),
+            user=request.user,
+        )
+        if not item:
+            return Response({"error": "Stock item not found"}, status=status.HTTP_404_NOT_FOUND)
+        if "status" in request.data:
+            item.status = request.data["status"]
+            item.save(update_fields=['status', 'updated_at'])
+        return Response(serialize_stock_item(item))
 
-
-PURCHASE_ORDERS = [
-    {"poNumber": "PO-2026-901", "itemId": "inv-1", "itemName": "Macallan 18 Single Malt Scotch", "quantity": 12, "status": "delivered", "createdAt": "2026-09-18T10:00:00Z"},
-    {"poNumber": "PO-2026-902", "itemId": "inv-2", "itemName": "Bulgari White Tea Luxury Shampoo 75ml", "quantity": 500, "status": "received", "createdAt": "2026-09-20T14:30:00Z"},
-    {"poNumber": "PO-2026-903", "itemId": "inv-4", "itemName": "HVAC Blower Motor Fan Belts #A42", "quantity": 6, "status": "dispatched", "createdAt": "2026-09-22T09:15:00Z"},
-]
 
 class InventoryPurchaseOrderView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsPropertyStaffOrAdmin]
 
     def get(self, request):
-        return Response(PURCHASE_ORDERS)
+        qs = PurchaseOrder.objects.for_user(request.user).prefetch_related('items__stock_item')
+        return Response([serialize_purchase_order(po) for po in qs])
 
     def post(self, request):
-        po_data = request.data
-        po_record = {
-            "poNumber": f"PO-{int(datetime.now(timezone.utc).timestamp())}",
-            "itemId": po_data.get("itemId"),
-            "quantity": po_data.get("quantity", 10),
-            "status": "dispatched",
-            "createdAt": datetime.now(timezone.utc).isoformat()
-        }
-        PURCHASE_ORDERS.insert(0, po_record)
-        return Response(po_record, status=status.HTTP_201_CREATED)
+        org, err = _require_org(request)
+        if err:
+            return err
+        data = request.data
+        with transaction.atomic():
+            po = PurchaseOrder.objects.create(
+                organization=org,
+                property=resolve_property(org, data.get("propertyId")),
+                po_number=f"PO-{uuid.uuid4().hex[:6].upper()}",
+                supplier_name=data.get("supplierName", "Approved Vendor"),
+                status="dispatched",
+                ordered_by=request.user,
+            )
+            item_id = data.get("itemId")
+            qty = Decimal(str(data.get("quantity", 10)))
+            if item_id and _is_uuid(item_id):
+                stock_item = StockItem.objects.filter(organization=org, id=item_id).first()
+                if stock_item:
+                    PurchaseOrderItem.objects.create(
+                        organization=org,
+                        purchase_order=po,
+                        stock_item=stock_item,
+                        quantity=qty,
+                        unit_cost=stock_item.unit_cost,
+                    )
+                    po.total_amount = qty * stock_item.unit_cost
+                    po.save(update_fields=['total_amount'])
+        return Response(serialize_purchase_order(po), status=status.HTTP_201_CREATED)
 
 
 # ──────────── Events & Banquets Views ────────────
 
-BANQUET_VENUES = [
-    {"id": "v-1", "propertyId": "prop-001", "name": "The Grand Ballroom", "capacityCocktail": 450, "capacityBanquet": 300, "capacityTheatre": 500, "hourlyRate": 1200, "amenities": ["Stage Lighting", "Surround Sound", "Bridal Suite"]},
-    {"id": "v-2", "propertyId": "prop-001", "name": "Azure Pavilion & Lawn", "capacityCocktail": 250, "capacityBanquet": 180, "capacityTheatre": 220, "hourlyRate": 850, "amenities": ["Ocean View", "Outdoor Lawn", "Fire Pit"]},
-    {"id": "v-3", "propertyId": "prop-001", "name": "Executive Boardroom Alpha", "capacityCocktail": 40, "capacityBanquet": 24, "capacityTheatre": 30, "hourlyRate": 350, "amenities": ["Video Conference 4K", "Smart Screen", "Executive Catering"]},
-]
-
-BANQUET_EVENTS = [
-    {
-        "id": "ev-1",
-        "propertyId": "prop-001",
-        "title": "Global Fintech Leaders Summit 2026",
-        "clientName": "Apex Capital Partners",
-        "clientContact": "Sarah Jenkins (+1 415 555 0199)",
-        "venueId": "v-1",
-        "venueName": "The Grand Ballroom",
-        "startDate": "2026-09-24 08:00",
-        "endDate": "2026-09-26 18:00",
-        "attendeeCount": 280,
-        "eventType": "Corporate Summit",
-        "status": "confirmed",
-        "totalRevenue": 68000,
-        "roomBlockId": "rb-901 (45 Deluxe Suites Blocked)",
-    },
-    {
-        "id": "ev-2",
-        "propertyId": "prop-001",
-        "title": "Vance & Montgomery Royal Wedding",
-        "clientName": "Eleanor Vance",
-        "clientContact": "vance.family@invest.com",
-        "venueId": "v-2",
-        "venueName": "Azure Pavilion & Lawn",
-        "startDate": "2026-10-02 15:00",
-        "endDate": "2026-10-03 01:00",
-        "attendeeCount": 160,
-        "eventType": "Wedding",
-        "status": "confirmed",
-        "totalRevenue": 42500,
-        "roomBlockId": "rb-902 (20 Ocean Suites Blocked)",
-    },
-]
-
 class EventsVenuesView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsPropertyStaffOrAdmin]
 
     def get(self, request):
-        return Response(BANQUET_VENUES)
+        qs = BanquetVenue.objects.for_user(request.user)
+        return Response([serialize_banquet_venue(v) for v in qs])
 
     def post(self, request):
-        venue = request.data
-        if "id" not in venue:
-            venue["id"] = f"v-{len(BANQUET_VENUES)+1}"
-        BANQUET_VENUES.append(venue)
-        return Response(venue, status=status.HTTP_201_CREATED)
+        org, err = _require_org(request)
+        if err:
+            return err
+        data = request.data
+        venue = BanquetVenue.objects.create(
+            organization=org,
+            property=resolve_property(org, data.get("propertyId")),
+            name=data.get("name", "Banquet Hall"),
+            capacity_cocktail=int(data.get("capacityCocktail", 100)),
+            capacity_banquet=int(data.get("capacityBanquet", 80)),
+            capacity_theatre=int(data.get("capacityTheatre", 120)),
+            hourly_rate=Decimal(str(data.get("hourlyRate", 500))),
+            amenities=data.get("amenities", []),
+        )
+        return Response(serialize_banquet_venue(venue), status=status.HTTP_201_CREATED)
 
 
 class EventsView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsPropertyStaffOrAdmin]
 
     def get(self, request):
-        return Response(BANQUET_EVENTS)
+        qs = BanquetEvent.objects.for_user(request.user).select_related('venue')
+        return Response([serialize_banquet_event(e) for e in qs])
 
     def post(self, request):
-        ev = request.data
-        if "id" not in ev:
-            ev["id"] = f"ev-{len(BANQUET_EVENTS)+1}"
-        BANQUET_EVENTS.insert(0, ev)
-        return Response(ev, status=status.HTTP_201_CREATED)
+        org, err = _require_org(request)
+        if err:
+            return err
+        data = request.data
+        venue = None
+        if data.get("venueId") and _is_uuid(data["venueId"]):
+            venue = BanquetVenue.objects.filter(organization=org, id=data["venueId"]).first()
+        ev = BanquetEvent.objects.create(
+            organization=org,
+            property=resolve_property(org, data.get("propertyId")),
+            venue=venue,
+            venue_name=venue.name if venue else data.get("venueName", ""),
+            title=data.get("title", "Banquet Event"),
+            client_name=data.get("clientName", "Client"),
+            client_contact=data.get("clientContact", ""),
+            start_date=data.get("startDate", ""),
+            end_date=data.get("endDate", ""),
+            attendee_count=int(data.get("attendeeCount", 50)),
+            event_type=data.get("eventType", "Corporate Summit"),
+            status=data.get("status", "confirmed"),
+            total_revenue=Decimal(str(data.get("totalRevenue", 0))),
+            room_block_id=data.get("roomBlockId", ""),
+        )
+        return Response(serialize_banquet_event(ev), status=status.HTTP_201_CREATED)
 
 
 class EventsFolioView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsPropertyStaffOrAdmin]
 
     def get(self, request, pk=None):
-        for ev in BANQUET_EVENTS:
-            if ev.get("id") == pk:
-                total_rev = ev.get("totalRevenue", 52500)
-                venue_rent = round(total_rev * 0.35, 2)
-                catering = round(total_rev * 0.58, 2)
-                av = round(total_rev - venue_rent - catering, 2)
-                return Response({
-                    "eventId": pk,
-                    "eventTitle": ev.get("title"),
-                    "clientName": ev.get("clientName"),
-                    "venueRental": venue_rent,
-                    "catering": catering,
-                    "avEquipment": av,
-                    "total": total_rev,
-                    "items": [
-                        {"id": f"beo-{pk}-1", "department": "Venue Rental", "description": f"{ev.get('venueName', 'Ballroom')} Space Lease", "amount": venue_rent},
-                        {"id": f"beo-{pk}-2", "department": "Catering & Banquet F&B", "description": f"Banquet Menu ({ev.get('attendeeCount', 100)} covers)", "amount": catering},
-                        {"id": f"beo-{pk}-3", "department": "AV & Staging", "description": "Multimedia, Microphones & Sound Engineering", "amount": av},
-                    ]
-                })
+        ev = BanquetEvent.objects.for_user(request.user).filter(id=pk).first() if _is_uuid(pk) else None
+        if not ev:
+            return Response({"error": "Event not found"}, status=status.HTTP_404_NOT_FOUND)
+        total_rev = float(ev.total_revenue or Decimal('0.00'))
+        venue_rent = round(total_rev * 0.35, 2)
+        catering = round(total_rev * 0.58, 2)
+        av = round(total_rev - venue_rent - catering, 2)
         return Response({
-            "eventId": pk,
-            "venueRental": 18000,
-            "catering": 34500,
-            "avEquipment": 4200,
-            "total": 56700,
+            "eventId": str(ev.id),
+            "eventTitle": ev.title,
+            "clientName": ev.client_name,
+            "venueRental": venue_rent,
+            "catering": catering,
+            "avEquipment": av,
+            "total": total_rev,
             "items": [
-                {"id": f"beo-1", "department": "Venue Rental", "description": "Grand Ballroom Space Lease", "amount": 18000},
-                {"id": f"beo-2", "department": "Catering & Banquet F&B", "description": "Gala Dinner Banquet (250 covers)", "amount": 34500},
-                {"id": f"beo-3", "department": "AV & Staging", "description": "LED Stage Wall & Microphones", "amount": 4200},
-            ]
+                {"id": f"beo-{ev.id}-1", "department": "Venue Rental", "description": f"{ev.venue_name or 'Ballroom'} Space Lease", "amount": venue_rent},
+                {"id": f"beo-{ev.id}-2", "department": "Catering & Banquet F&B", "description": f"Banquet Menu ({ev.attendee_count} covers)", "amount": catering},
+                {"id": f"beo-{ev.id}-3", "department": "AV & Staging", "description": "Multimedia, Microphones & Sound Engineering", "amount": av},
+            ],
         })
 
 
 # ──────────── Cloakroom & Luggage Views ────────────
 
-CLOAKROOM_TICKETS = [
-    {
-        "id": "clk-1",
-        "ticketNumber": "CLOAK-8021",
-        "propertyId": "prop-001",
-        "ownerName": "Lord Sterling Crawford",
-        "roomNumber": "501",
-        "contactPhone": "+44 20 7946 0912",
-        "itemCount": 4,
-        "itemDescriptions": "2x Rimowa Aluminum Trunks, 1x Louis Vuitton Garment Bag, 1x Golf Set",
-        "storageRackLocation": "Rack B-04 (VIP High Security Vault)",
-        "issuedAt": "2026-09-17 14:15",
-        "status": "stored",
-    },
-    {
-        "id": "clk-2",
-        "ticketNumber": "CLOAK-8019",
-        "propertyId": "prop-001",
-        "ownerName": "David K. (Conference Speaker)",
-        "roomNumber": "",
-        "contactPhone": "+1 415 555 0188",
-        "itemCount": 2,
-        "itemDescriptions": "1x Tumi Roller Suitcase, 1x Laptop Briefcase",
-        "storageRackLocation": "Rack A-12 (Bell Desk Hold)",
-        "issuedAt": "2026-09-17 11:30",
-        "status": "stored",
-    },
-]
-
 class CloakroomTicketsView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsSecurityStaff]
 
     def get(self, request):
-        return Response(CLOAKROOM_TICKETS)
+        qs = CloakroomTicket.objects.for_user(request.user)
+        return Response([serialize_cloakroom_ticket(t) for t in qs])
 
     def post(self, request):
-        tkt = request.data
-        if "id" not in tkt:
-            tkt["id"] = f"clk-{int(datetime.now(timezone.utc).timestamp())}"
-        if "ticketNumber" not in tkt:
-            tkt["ticketNumber"] = f"CLOAK-{len(CLOAKROOM_TICKETS)+8000}"
-        if "status" not in tkt:
-            tkt["status"] = "stored"
-        if "issuedAt" not in tkt:
-            tkt["issuedAt"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
-        CLOAKROOM_TICKETS.insert(0, tkt)
-        return Response(tkt, status=status.HTTP_201_CREATED)
+        org, err = _require_org(request)
+        if err:
+            return err
+        data = request.data
+        tkt = CloakroomTicket.objects.create(
+            organization=org,
+            property=resolve_property(org, data.get("propertyId")),
+            ticket_number=data.get("ticketNumber") or f"CLOAK-{uuid.uuid4().hex[:5].upper()}",
+            owner_name=data.get("ownerName", "Guest"),
+            room_number=data.get("roomNumber", ""),
+            contact_phone=data.get("contactPhone", ""),
+            item_count=int(data.get("itemCount", 1)),
+            item_descriptions=data.get("itemDescriptions", ""),
+            storage_rack_location=data.get("storageRackLocation", ""),
+            issued_at_display=datetime.now(dt_timezone.utc).strftime("%Y-%m-%d %H:%M"),
+            status="stored",
+        )
+        return Response(serialize_cloakroom_ticket(tkt), status=status.HTTP_201_CREATED)
 
 
 class CloakroomReleaseView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsSecurityStaff]
 
     def post(self, request, pk=None):
-        for tkt in CLOAKROOM_TICKETS:
-            if tkt["id"] == pk:
-                tkt["status"] = "released"
-                tkt["releasedAt"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
-                return Response(tkt)
-        return Response({"error": "Cloakroom ticket not found"}, status=404)
+        qs = CloakroomTicket.objects.for_user(request.user)
+        tkt = qs.filter(id=pk).first() if _is_uuid(pk) else qs.filter(ticket_number=pk).first()
+        if not tkt:
+            return Response({"error": "Cloakroom ticket not found"}, status=status.HTTP_404_NOT_FOUND)
+        tkt.status = "released"
+        tkt.released_at_display = datetime.now(dt_timezone.utc).strftime("%Y-%m-%d %H:%M")
+        tkt.save(update_fields=['status', 'released_at_display', 'updated_at'])
+        return Response(serialize_cloakroom_ticket(tkt))
 
 
 # ──────────── OTA Channels Views ────────────
 
-OTA_CHANNELS = [
-    {"id": "ch-1", "propertyId": "prop-001", "channelName": "Booking.com", "status": "synced", "lastSyncAt": "2026-09-20 21:12", "syncedRoomTypesCount": 6, "pendingErrorsCount": 0},
-    {"id": "ch-2", "propertyId": "prop-001", "channelName": "Expedia", "status": "synced", "lastSyncAt": "2026-09-20 21:10", "syncedRoomTypesCount": 6, "pendingErrorsCount": 0},
-    {"id": "ch-3", "propertyId": "prop-001", "channelName": "Agoda", "status": "synced", "lastSyncAt": "2026-09-20 21:05", "syncedRoomTypesCount": 5, "pendingErrorsCount": 0},
-    {"id": "ch-4", "propertyId": "prop-001", "channelName": "Airbnb", "status": "synced", "lastSyncAt": "2026-09-20 20:45", "syncedRoomTypesCount": 3, "pendingErrorsCount": 0},
-]
-
 class ChannelsListView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsPropertyStaffOrAdmin]
 
     def get(self, request):
-        return Response(OTA_CHANNELS)
+        qs = OTAChannel.objects.for_user(request.user)
+        return Response([serialize_ota_channel(c) for c in qs])
 
     def post(self, request):
-        ch = request.data
-        if "id" not in ch:
-            ch["id"] = f"ch-{len(OTA_CHANNELS)+1}"
-        if "status" not in ch:
-            ch["status"] = "synced"
-        if "lastSyncAt" not in ch:
-            ch["lastSyncAt"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
-        OTA_CHANNELS.append(ch)
-        return Response(ch, status=status.HTTP_201_CREATED)
+        org, err = _require_org(request)
+        if err:
+            return err
+        data = request.data
+        ch = OTAChannel.objects.create(
+            organization=org,
+            property=resolve_property(org, data.get("propertyId")),
+            channel_name=data.get("channelName", "OTA Channel"),
+            status=data.get("status", "synced"),
+            last_sync_at=datetime.now(dt_timezone.utc).strftime("%Y-%m-%d %H:%M"),
+        )
+        return Response(serialize_ota_channel(ch), status=status.HTTP_201_CREATED)
 
     def patch(self, request, pk=None):
-        target_id = pk or request.data.get('id')
-        for ch in OTA_CHANNELS:
-            if ch["id"] == target_id:
-                for k, v in request.data.items():
-                    ch[k] = v
-                return Response(ch)
-        return Response({"error": "Channel connection not found"}, status=status.HTTP_404_NOT_FOUND)
+        target_id = pk or request.data.get("id")
+        ch = OTAChannel.objects.for_user(request.user).filter(id=target_id).first() if _is_uuid(target_id) else None
+        if not ch:
+            return Response({"error": "Channel connection not found"}, status=status.HTTP_404_NOT_FOUND)
+        if "status" in request.data:
+            ch.status = request.data["status"]
+        if "channelName" in request.data:
+            ch.channel_name = request.data["channelName"]
+        ch.save()
+        return Response(serialize_ota_channel(ch))
 
 
 class ChannelsSyncView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsPropertyStaffOrAdmin]
 
     def post(self, request):
-        now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
-        for ch in OTA_CHANNELS:
-            ch["status"] = "synced"
-            ch["lastSyncAt"] = now_str
-        return Response({"message": "All channels synchronized successfully", "channels": OTA_CHANNELS})
+        now_str = datetime.now(dt_timezone.utc).strftime("%Y-%m-%d %H:%M")
+        qs = OTAChannel.objects.for_user(request.user)
+        qs.update(status="synced", last_sync_at=now_str)
+        return Response({
+            "message": "All channels synchronized successfully",
+            "channels": [serialize_ota_channel(c) for c in qs],
+        })
 
-
-CHANNEL_MAPPINGS = [
-    {"id": "map-1", "channelId": "ch-1", "pmsRoomTypeId": "rt-1", "pmsName": "Executive Oceanfront King", "otaRoomCode": "BK-EXEC-K", "rateMultiplier": 1.0, "status": "active"},
-    {"id": "map-2", "channelId": "ch-1", "pmsRoomTypeId": "rt-2", "pmsName": "Penthouse Royal Suite", "otaRoomCode": "BK-PENT-RS", "rateMultiplier": 1.0, "status": "active"},
-    {"id": "map-3", "channelId": "ch-2", "pmsRoomTypeId": "rt-1", "pmsName": "Executive Oceanfront King", "otaRoomCode": "EXP-EX-KING", "rateMultiplier": 1.0, "status": "active"},
-    {"id": "map-4", "channelId": "ch-2", "pmsRoomTypeId": "rt-3", "pmsName": "Deluxe Double Queen", "otaRoomCode": "EXP-DLX-QQ", "rateMultiplier": 1.0, "status": "active"},
-]
 
 class ChannelMappingsView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsPropertyStaffOrAdmin]
 
     def get(self, request, pk=None):
-        mappings = [m for m in CHANNEL_MAPPINGS if (not pk or m.get("channelId") == pk)]
-        if not mappings:
-            mappings = [
-                {"id": f"map-{pk}-1", "channelId": pk, "pmsRoomTypeId": "rt-1", "pmsName": "Executive Oceanfront King", "otaRoomCode": f"OTA-EX-{pk}", "rateMultiplier": 1.0, "status": "active"},
-                {"id": f"map-{pk}-2", "channelId": pk, "pmsRoomTypeId": "rt-2", "pmsName": "Penthouse Royal Suite", "otaRoomCode": f"OTA-PENT-{pk}", "rateMultiplier": 1.0, "status": "active"},
-            ]
-        return Response(mappings)
+        qs = ChannelMapping.objects.for_user(request.user)
+        if pk and _is_uuid(pk):
+            qs = qs.filter(channel_id=pk)
+        return Response([serialize_channel_mapping(m) for m in qs])
 
     def post(self, request, pk=None):
+        org, err = _require_org(request)
+        if err:
+            return err
+        ch = OTAChannel.objects.for_user(request.user).filter(id=pk).first() if pk and _is_uuid(pk) else None
+        if not ch:
+            ch = OTAChannel.objects.for_user(request.user).first()
+        if not ch:
+            ch = OTAChannel.objects.create(
+                organization=org,
+                property=resolve_property(org),
+                channel_name="Booking.com",
+            )
         data = request.data
-        new_map = {
-            "id": f"map-{len(CHANNEL_MAPPINGS)+1}",
-            "channelId": pk,
-            "pmsRoomTypeId": data.get("pmsRoomTypeId", "rt-1"),
-            "pmsName": data.get("pmsName", "Standard Room"),
-            "otaRoomCode": data.get("otaRoomCode", "OTA-CODE"),
-            "rateMultiplier": float(data.get("rateMultiplier", 1.0)),
-            "status": "active"
-        }
-        CHANNEL_MAPPINGS.append(new_map)
-        return Response(new_map, status=status.HTTP_201_CREATED)
+        m = ChannelMapping.objects.create(
+            organization=org,
+            channel=ch,
+            pms_room_type_id=str(data.get("pmsRoomTypeId", "")),
+            pms_name=data.get("pmsName", "Standard Room"),
+            ota_room_code=data.get("otaRoomCode", "OTA-CODE"),
+            rate_multiplier=Decimal(str(data.get("rateMultiplier", 1.0))),
+            status="active",
+        )
+        return Response(serialize_channel_mapping(m), status=status.HTTP_201_CREATED)
 
 
 # ──────────── HR & Attendance Views ────────────
 
-STAFF_MEMBERS = [
-    {"id": "staff-1", "name": "Marcus Sterling", "department": "Front Office", "role": "Front Office Director", "shift": "Morning (07:00 - 15:30)", "clockInTime": "06:55", "status": "on_duty"},
-    {"id": "staff-2", "name": "Maria Santos", "department": "Housekeeping", "role": "Executive Housekeeper", "shift": "Morning (07:00 - 15:30)", "clockInTime": "07:02", "status": "on_duty"},
-    {"id": "staff-3", "name": "Julian Rios", "department": "Culinary & F&B", "role": "Head Sommelier", "shift": "Evening (15:00 - 23:30)", "clockInTime": "14:50", "status": "on_duty"},
-    {"id": "staff-4", "name": "Elena Rostova", "department": "Engineering", "role": "Chief Maintenance Engineer", "shift": "Morning (07:00 - 15:30)", "status": "break"},
-    {"id": "staff-5", "name": "Tariq Mansour", "department": "Security", "role": "Security Chief Officer", "shift": "Night Audit (23:00 - 07:30)", "status": "off_duty"},
-]
-
 class HRStaffView(APIView):
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated, IsPropertyStaffOrAdmin]
 
     def get(self, request):
-        return Response(STAFF_MEMBERS)
+        qs = StaffAttendance.objects.for_user(request.user)
+        return Response([serialize_staff_attendance(s) for s in qs])
 
     def post(self, request):
-        member = request.data
-        if "id" not in member:
-            member["id"] = f"staff-{len(STAFF_MEMBERS)+1}"
-        STAFF_MEMBERS.append(member)
-        return Response(member, status=status.HTTP_201_CREATED)
+        org, err = _require_org(request)
+        if err:
+            return err
+        data = request.data
+        s = StaffAttendance.objects.create(
+            organization=org,
+            property=resolve_property(org, data.get("propertyId")),
+            name=data.get("name", "Staff Member"),
+            department=data.get("department", "Operations"),
+            role=data.get("role", "Associate"),
+            shift=data.get("shift", "Morning (07:00 - 15:30)"),
+            clock_in_time=data.get("clockInTime", ""),
+            status=data.get("status", "off_duty"),
+        )
+        return Response(serialize_staff_attendance(s), status=status.HTTP_201_CREATED)
 
     def patch(self, request, pk=None):
-        target_id = pk or request.data.get('id')
-        for m in STAFF_MEMBERS:
-            if m["id"] == target_id:
-                for k, v in request.data.items():
-                    m[k] = v
-                return Response(m)
-        return Response({"error": "Staff employee not found"}, status=status.HTTP_404_NOT_FOUND)
-
+        target_id = pk or request.data.get("id")
+        s = StaffAttendance.objects.for_user(request.user).filter(id=target_id).first() if _is_uuid(target_id) else None
+        if not s:
+            return Response({"error": "Staff employee not found"}, status=status.HTTP_404_NOT_FOUND)
+        if "status" in request.data:
+            s.status = request.data["status"]
+        if "clockInTime" in request.data:
+            s.clock_in_time = request.data["clockInTime"]
+        if "shift" in request.data:
+            s.shift = request.data["shift"]
+        s.save()
+        return Response(serialize_staff_attendance(s))

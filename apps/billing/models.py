@@ -35,14 +35,27 @@ class Folio(TenantScopedModel):
         return f"{self.folio_number} - {self.guest.full_name} (Balance: {self.balance} {self.currency})"
 
     def recalculate_balance(self):
-        """Authoritatively recomputes folio balance from charge events and payments."""
+        """Authoritatively recomputes folio balance from charge events and net payments."""
         charges_sum = self.charge_events.filter(status='POSTED').aggregate(
             total=models.Sum('total_amount')
         )['total'] or Decimal('0.00')
-        
-        payments_sum = self.payments.filter(status='PAID').aggregate(
+
+        gross_payments_sum = self.payments.filter(
+            status__in=['PAID', 'PARTIALLY_REFUNDED']
+        ).aggregate(
             total=models.Sum('amount')
         )['total'] or Decimal('0.00')
+
+        from apps.payments.models import PaymentRefund
+        refunds_sum = PaymentRefund.objects.filter(
+            payment__folio=self,
+            payment__status__in=['PAID', 'PARTIALLY_REFUNDED'],
+            status='PROCESSED'
+        ).aggregate(
+            total=models.Sum('amount')
+        )['total'] or Decimal('0.00')
+
+        payments_sum = max(Decimal('0.00'), gross_payments_sum - refunds_sum)
 
         self.total_charges = charges_sum
         self.total_payments = payments_sum

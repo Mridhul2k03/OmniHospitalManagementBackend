@@ -61,7 +61,9 @@ class AvailabilitySearchView(APIView):
         available_list = []
 
         for rt in room_types:
-            AvailabilityService.ensure_availability_records(rt.property, rt, check_in_date, check_out_date)
+            # SECURITY FIX: Do NOT write availability records on GET request
+            # Availability records should be created via management command or during reservation creation
+            # Just check availability against existing records
             is_avail = AvailabilityService.check_availability(property_id, rt.id, check_in_date, check_out_date, requested_count=1)
             if is_avail:
                 total_est = rt.base_price * num_nights

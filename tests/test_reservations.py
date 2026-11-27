@@ -67,6 +67,23 @@ class TestReservationAndAvailabilityEngine:
 
         self.client.force_authenticate(user=self.staff_user)
 
+        # Pre-populate availability records for a date range (for test purposes)
+        # In production, this would be done by a management command or during reservation creation
+        from datetime import date, timedelta
+        today = date.today()
+        for d in range(0, 30):  # 30 days ahead
+            check_date = today + timedelta(days=d)
+            RoomAvailability.objects.get_or_create(
+                property=self.property,
+                room_type=self.room_type,
+                date=check_date,
+                defaults={
+                    'total_rooms': 2,
+                    'available_rooms': 2,
+                    'locked_rooms': 0,
+                }
+            )
+
     def test_availability_search(self):
         today = date.today()
         check_in = today + timedelta(days=5)

@@ -3,7 +3,7 @@ Payment processing and reconciliation services.
 """
 import uuid
 from decimal import Decimal
-from django.db import transaction
+from django.db import transaction, models
 from rest_framework.exceptions import ValidationError
 from .models import Payment, PaymentRefund
 
@@ -58,7 +58,8 @@ class PaymentService:
             folio.recalculate_balance()
 
             if folio.reservation:
-                folio.reservation.paid_amount += dec_amount
+                current_paid = Decimal(str(folio.reservation.paid_amount or '0.00'))
+                folio.reservation.paid_amount = current_paid + dec_amount
                 folio.reservation.save(update_fields=['paid_amount', 'updated_at'])
 
         return payment
@@ -68,16 +69,41 @@ class PaymentService:
         dec_amount = Decimal(str(amount))
         if dec_amount <= Decimal('0.00'):
             raise ValidationError("Refund amount must be greater than zero.")
-        if dec_amount > payment.amount:
-            raise ValidationError(f"Refund cannot exceed payment total ({payment.amount}).")
+
+        # Calculate cumulative refunded amount for this payment
+        cumulative_refunded = payment.refunds.aggregate(
+            total=models.Sum('amount')
+        )['total'] or Decimal('0.00')
+
+        remaining_refundable = payment.amount - cumulative_refunded
+
+        if dec_amount > remaining_refundable:
+            raise ValidationError(
+                f"Refund amount ({dec_amount}) exceeds remaining refundable balance "
+                f"({remaining_refundable}). Cumulative refunds cannot exceed original payment."
+            )
 
         refund_tx_id = f"REF-{uuid.uuid4().hex[:10].upper()}"
 
         with transaction.atomic():
+            # Use select_for_update to prevent concurrent refund race conditions
+            payment_locked = Payment.objects.select_for_update().get(pk=payment.pk)
+
+            # Re-validate after lock
+            cumulative_refunded_locked = payment_locked.refunds.aggregate(
+                total=models.Sum('amount')
+            )['total'] or Decimal('0.00')
+            remaining_refundable_locked = payment_locked.amount - cumulative_refunded_locked
+
+            if dec_amount > remaining_refundable_locked:
+                raise ValidationError(
+                    f"Refund amount ({dec_amount}) exceeds remaining refundable balance "
+                    f"({remaining_refundable_locked}). Concurrent refund detected."
+                )
+
             refund = PaymentRefund.objects.create(
                 organization=payment.organization,
-                property=payment.property,
-                payment=payment,
+                payment=payment_locked,
                 amount=dec_amount,
                 reason=reason,
                 status='PROCESSED',
@@ -85,16 +111,22 @@ class PaymentService:
                 processed_by=processed_by
             )
 
-            payment.status = 'REFUNDED' if dec_amount == payment.amount else 'PARTIALLY_REFUNDED'
-            payment.save(update_fields=['status', 'updated_at'])
+            # Update payment status based on cumulative refunds
+            new_cumulative = cumulative_refunded_locked + dec_amount
+            if new_cumulative >= payment_locked.amount:
+                payment_locked.status = 'REFUNDED'
+            else:
+                payment_locked.status = 'PARTIALLY_REFUNDED'
+            payment_locked.save(update_fields=['status', 'updated_at'])
 
-            payment.folio.recalculate_balance()
+            payment_locked.folio.recalculate_balance()
 
-            if payment.folio.reservation:
-                payment.folio.reservation.paid_amount = max(
+            if payment_locked.folio.reservation:
+                res_paid = Decimal(str(payment_locked.folio.reservation.paid_amount or '0.00'))
+                payment_locked.folio.reservation.paid_amount = max(
                     Decimal('0.00'),
-                    payment.folio.reservation.paid_amount - dec_amount
+                    res_paid - dec_amount
                 )
-                payment.folio.reservation.save(update_fields=['paid_amount', 'updated_at'])
+                payment_locked.folio.reservation.save(update_fields=['paid_amount', 'updated_at'])
 
         return refund

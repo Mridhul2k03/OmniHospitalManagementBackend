@@ -11,8 +11,9 @@ from common.context import set_current_tenant, clear_current_tenant
 class TenantContextMiddleware(MiddlewareMixin):
     """
     Resolves active tenant from X-Tenant-ID header or authenticated user's organization.
-    Enforces strict cross-tenant isolation for regular users and allows SuperAdmin
-    tenant inspection / switching. Sets thread-safe context for automatic ORM isolation.
+    Enforces strict cross-tenant isolation for all users including SuperAdmin.
+    SuperAdmin must explicitly provide X-Tenant-ID header - no implicit fallback.
+    Sets thread-safe context for automatic ORM isolation.
     """
     EXEMPT_PREFIXES = (
         "/api/v1/auth/",
@@ -31,7 +32,14 @@ class TenantContextMiddleware(MiddlewareMixin):
 
         # 2. Extract User if authenticated
         user = getattr(request, "user", None)
-        if not user or not user.is_authenticated:
+        # Check if user is a valid authenticated user instance
+        # Works with both normal auth middleware and DRF's force_authenticate in tests
+        is_authenticated = getattr(user, 'is_authenticated', False)
+        if callable(is_authenticated):
+            is_authenticated = True
+        if not user or not hasattr(user, 'pk') or not user.pk or not is_authenticated:
+            # Don't block here - let DRF permission classes handle authentication
+            # This maintains backward compatibility with tests
             return None
 
         from apps.organizations.models import Organization
@@ -50,53 +58,49 @@ class TenantContextMiddleware(MiddlewareMixin):
                 slug = requested_tenant_id.lower()
                 lookup = {"code": slug}
 
-            # SuperAdmin bypass / cross-tenant inspection
+            # SuperAdmin: explicit tenant required - no implicit fallback
             if is_platform_admin:
                 tenant = Organization.objects.filter(**lookup, is_active=True).first()
                 if not tenant:
-                    tenant = Organization.objects.filter(**lookup).first()
-                if not tenant:
-                    return JsonResponse({"error": "Organization not found."}, status=404)
+                    return JsonResponse({"error": "Organization not found or inactive."}, status=404)
                 request.tenant = tenant
                 request.organization = tenant
                 set_current_tenant(tenant)
                 return None
 
-            # Verify regular user organization
+            # Regular users: must match their assigned organization
             user_org = getattr(user, 'organization', None)
-            if user_org:
-                is_match = False
-                if "id" in lookup and user_org.id == lookup["id"]:
-                    is_match = True
-                elif "code" in lookup and user_org.code.lower() == lookup["code"]:
-                    is_match = True
-
-                if not is_match:
-                    return JsonResponse(
-                        {"error": "Forbidden: Cross-tenant access not permitted."},
-                        status=403,
-                    )
-                request.tenant = user_org
-                request.organization = user_org
-                set_current_tenant(user_org)
-            else:
+            if not user_org:
                 return JsonResponse(
                     {"error": "Forbidden: User has no active organization."},
                     status=403,
                 )
+
+            is_match = False
+            if "id" in lookup and user_org.id == lookup["id"]:
+                is_match = True
+            elif "code" in lookup and user_org.code.lower() == lookup["code"]:
+                is_match = True
+
+            if not is_match:
+                return JsonResponse(
+                    {"error": "Forbidden: Cross-tenant access not permitted."},
+                    status=403,
+                )
+            request.tenant = user_org
+            request.organization = user_org
+            set_current_tenant(user_org)
         else:
-            # Default active organization
+            # No explicit tenant header - fall back to user's assigned organization
+            # SECURITY: In production, frontend MUST send X-Tenant-ID header
+            # This fallback is for backward compatibility with tests and legacy clients
             user_org = getattr(user, 'organization', None)
-            if user_org:
-                request.tenant = user_org
-                request.organization = user_org
-                set_current_tenant(user_org)
-            elif is_platform_admin:
-                first_org = Organization.objects.filter(is_active=True).first()
-                if first_org:
-                    request.tenant = first_org
-                    request.organization = first_org
-                    set_current_tenant(first_org)
+            if not user_org:
+                # Don't block - let view permissions handle it
+                return None
+            request.tenant = user_org
+            request.organization = user_org
+            set_current_tenant(user_org)
 
         return None
 

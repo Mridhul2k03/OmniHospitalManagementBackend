@@ -23,6 +23,9 @@ ALLOWED_HOSTS = [host.strip() for host in allowed_hosts_env.split(',') if host.s
 INSTALLED_APPS = [
     # Daphne must be listed before django.contrib.staticfiles for ASGI support
     'daphne',
+    # Django Unfold Admin Theme (must be before django.contrib.admin)
+    'unfold',
+    'unfold.contrib.filters',
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
@@ -136,6 +139,11 @@ STATIC_ROOT = BASE_DIR / 'staticfiles'
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
 
+# WhiteNoise for static file serving in production
+if not DEBUG:
+    STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
+    MIDDLEWARE.insert(1, 'whitenoise.middleware.WhiteNoiseMiddleware')
+
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 # REST Framework configuration
@@ -210,3 +218,153 @@ CELERY_TIMEZONE = TIME_ZONE
 # Email backend
 EMAIL_BACKEND = os.environ.get('EMAIL_BACKEND', 'django.core.mail.backends.console.EmailBackend')
 DEFAULT_FROM_EMAIL = os.environ.get('DEFAULT_FROM_EMAIL', 'no-reply@omnihospitality.com')
+
+
+# Django Unfold Admin Dashboard Configuration
+from django.urls import reverse_lazy
+from django.utils.translation import gettext_lazy as _
+
+UNFOLD = {
+    "SITE_TITLE": "HMOS Platform Admin",
+    "SITE_HEADER": "HMOS — Hospitality Management OS",
+    "SITE_SUBHEADER": "Enterprise Multi-Tenant Control Plane",
+    "THEME": "light",
+    "SHOW_HISTORY": True,
+    "SHOW_VIEW_ON_SITE": False,
+    "DASHBOARD_CALLBACK": "config.admin_dashboard.dashboard_callback",
+    "COLORS": {
+        "primary": {
+            "50": "255 251 235",
+            "100": "254 243 199",
+            "200": "253 230 138",
+            "300": "252 211 77",
+            "400": "251 191 36",
+            "500": "245 158 11",
+            "600": "217 119 6",
+            "700": "180 83 9",
+            "800": "146 64 14",
+            "900": "120 53 15",
+            "950": "69 26 3",
+        },
+    },
+    "SIDEBAR": {
+        "show_search": True,
+        "show_all_applications": True,
+        "navigation": [
+            {
+                "title": _("Overview"),
+                "separator": True,
+                "items": [
+                    {
+                        "title": _("Dashboard"),
+                        "icon": "dashboard",
+                        "link": reverse_lazy("admin:index"),
+                    },
+                ],
+            },
+            {
+                "title": _("Tenancy & Users"),
+                "separator": True,
+                "collapsible": True,
+                "items": [
+                    {
+                        "title": _("Organizations"),
+                        "icon": "apartment",
+                        "link": reverse_lazy("admin:organizations_organization_changelist"),
+                    },
+                    {
+                        "title": _("Users"),
+                        "icon": "group",
+                        "link": reverse_lazy("admin:accounts_user_changelist"),
+                    },
+                    {
+                        "title": _("Properties"),
+                        "icon": "domain",
+                        "link": reverse_lazy("admin:properties_property_changelist"),
+                    },
+                ],
+            },
+            {
+                "title": _("PMS & Front Office"),
+                "separator": True,
+                "collapsible": True,
+                "items": [
+                    {
+                        "title": _("Rooms"),
+                        "icon": "bed",
+                        "link": reverse_lazy("admin:rooms_room_changelist"),
+                    },
+                    {
+                        "title": _("Reservations"),
+                        "icon": "event_available",
+                        "link": reverse_lazy("admin:reservations_reservation_changelist"),
+                    },
+                    {
+                        "title": _("Guests"),
+                        "icon": "person",
+                        "link": reverse_lazy("admin:guests_guestprofile_changelist"),
+                    },
+                    {
+                        "title": _("Stay Logs"),
+                        "icon": "key",
+                        "link": reverse_lazy("admin:frontoffice_staylog_changelist"),
+                    },
+                ],
+            },
+            {
+                "title": _("Billing & Payments"),
+                "separator": True,
+                "collapsible": True,
+                "items": [
+                    {
+                        "title": _("Folios"),
+                        "icon": "receipt_long",
+                        "link": reverse_lazy("admin:billing_folio_changelist"),
+                    },
+                    {
+                        "title": _("Charge Events"),
+                        "icon": "point_of_sale",
+                        "link": reverse_lazy("admin:billing_chargeevent_changelist"),
+                    },
+                    {
+                        "title": _("Payments"),
+                        "icon": "payments",
+                        "link": reverse_lazy("admin:payments_payment_changelist"),
+                    },
+                    {
+                        "title": _("Refunds"),
+                        "icon": "currency_exchange",
+                        "link": reverse_lazy("admin:payments_paymentrefund_changelist"),
+                    },
+                ],
+            },
+            {
+                "title": _("Operations & ERP"),
+                "separator": True,
+                "collapsible": True,
+                "items": [
+                    {
+                        "title": _("KOT Tickets"),
+                        "icon": "restaurant",
+                        "link": reverse_lazy("admin:operations_kotticket_changelist"),
+                    },
+                    {
+                        "title": _("Housekeeping Tasks"),
+                        "icon": "cleaning_services",
+                        "link": reverse_lazy("admin:operations_housekeepingtask_changelist"),
+                    },
+                    {
+                        "title": _("Maintenance Tickets"),
+                        "icon": "build",
+                        "link": reverse_lazy("admin:operations_maintenanceticket_changelist"),
+                    },
+                    {
+                        "title": _("Stock Items"),
+                        "icon": "inventory_2",
+                        "link": reverse_lazy("admin:operations_stockitem_changelist"),
+                    },
+                ],
+            },
+        ],
+    },
+}

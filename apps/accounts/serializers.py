@@ -25,13 +25,18 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
 
         # Include detailed user context in the direct login response
         org = self.user.organization
+
+        # SECURITY: Fail closed if no organization
+        if not org:
+            raise serializers.ValidationError("User has no associated organization. Contact platform administrator.")
+
         active_tenant = {
-            'id': str(org.id) if org else '7d18388a-872b-4d2b-b42a-f658c03e9e60',
-            'name': org.name if org else 'Grand Horizon Hospitality Group',
-            'slug': org.code.lower() if org and org.code else 'grand-horizon',
-            'code': org.code if org and org.code else 'GHHG',
+            'id': str(org.id),
+            'name': org.name,
+            'slug': org.code.lower() if org.code else '',
+            'code': org.code if org.code else '',
             'institution_type': 'luxury_hospitality_chain',
-            'subscription_tier': (org.subscription_tier.lower() if org and hasattr(org, 'subscription_tier') and org.subscription_tier else 'enterprise'),
+            'subscription_tier': org.subscription_tier.lower() if org.subscription_tier else 'enterprise',
             'is_default': True,
         }
         data['user'] = {
@@ -42,8 +47,8 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
             'last_name': self.user.last_name,
             'full_name': self.user.full_name,
             'role': self.user.role,
-            'organization_id': str(self.user.organization_id) if self.user.organization_id else None,
-            'organization_name': self.user.organization.name if self.user.organization else None,
+            'organization_id': str(self.user.organization_id),
+            'organization_name': self.user.organization.name,
             'is_superuser': self.user.is_superuser,
             'is_staff': self.user.is_staff,
         }

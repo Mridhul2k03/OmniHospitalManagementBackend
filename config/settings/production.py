@@ -16,6 +16,9 @@ SECURE_HSTS_SECONDS = 31536000
 SECURE_HSTS_INCLUDE_SUBDOMAINS = True
 SECURE_HSTS_PRELOAD = True
 
+# Behind nginx proxy - trust X-Forwarded-Proto header
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+
 # Production Redis Channels
 CHANNEL_LAYERS = {
     'default': {
@@ -25,3 +28,8 @@ CHANNEL_LAYERS = {
         },
     }
 }
+
+# CSRF trusted origins for cookie auth
+CSRF_TRUSTED_ORIGINS = [
+    origin for origin in CORS_ALLOWED_ORIGINS
+]

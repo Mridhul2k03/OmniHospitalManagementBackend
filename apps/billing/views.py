@@ -171,22 +171,22 @@ class FolioViewSet(viewsets.ModelViewSet):
     def settle_payment(self, request, pk=None):
         folio = self.get_object()
         amount = request.data.get('amount')
-        method = (request.data.get('method') or 'CARD').upper()
-        if method == 'CREDIT_CARD' or method == 'DEBIT_CARD':
-            method = 'CARD'
-        elif method == 'BANK_TRANSFER':
-            method = 'BANK'
-        reference = request.data.get('transactionReference', '')
+        payment_method = (request.data.get('payment_method') or request.data.get('method') or 'CREDIT_CARD').upper()
+        gateway = request.data.get('gateway', 'MANUAL_CASH')
+        transaction_id = request.data.get('transactionReference', '')
+        idempotency_key = request.data.get('idempotency_key', '')
+
         from decimal import Decimal
         from apps.payments.services import PaymentService
-        payment = PaymentService.process_payment(
-            organization=folio.organization,
-            property_obj=folio.property,
+
+        payment = PaymentService.record_payment(
             folio=folio,
             amount=Decimal(str(amount)),
-            method=method,
-            transaction_reference=reference,
-            processed_by=request.user if request.user.is_authenticated else None
+            payment_method=payment_method,
+            gateway=gateway,
+            transaction_id=transaction_id or None,
+            idempotency_key=idempotency_key or None,
+            recorded_by=request.user if request.user.is_authenticated else None
         )
         return Response({
             'success': True,

@@ -190,6 +190,41 @@ class TestHMOSSpecificationEndpoints:
         assert res_status.status_code == status.HTTP_200_OK
         assert res_status.data['status'] == "ready"
 
+        # Create an active reservation + open folio for Room 501 before posting dining charge
+        from apps.guests.models import GuestProfile
+        from apps.reservations.models import Reservation, ReservationRoom
+        from apps.billing.models import Folio
+        guest = GuestProfile.objects.create(
+            organization=self.org,
+            first_name="Sterling",
+            last_name="Crawford",
+            email="sterling@example.com",
+        )
+        res = Reservation.objects.create(
+            organization=self.org,
+            property=self.prop,
+            confirmation_code="CONF-DINING-501",
+            guest=guest,
+            status="IN_HOUSE",
+            check_in_date="2026-09-20",
+            check_out_date="2026-09-25",
+            total_amount=1400.00,
+        )
+        ReservationRoom.objects.create(
+            reservation=res,
+            room_type=self.room_type,
+            allocated_room=self.room,
+            nightly_rate=1400.00,
+        )
+        Folio.objects.create(
+            organization=self.org,
+            property=self.prop,
+            reservation=res,
+            guest=guest,
+            folio_number="FOL-501-TEST",
+            status="OPEN",
+        )
+
         # Bill dining check to room folio
         res_folio = self.client.post('/api/v1/dining/orders/folio/', {
             "roomNumber": "501",
@@ -200,7 +235,16 @@ class TestHMOSSpecificationEndpoints:
         assert res_folio.data['success'] is True
 
     def test_lost_and_found_claim_bridge(self):
-        res_claim = self.client.post('/api/v1/housekeeping/lost-found/lf-1/claim/', {
+        from apps.operations.models import LostAndFoundItem
+        lf = LostAndFoundItem.objects.create(
+            organization=self.org,
+            item_id="lf-1",
+            description="Gold Montblanc Pen",
+            category="other",
+            location_found="Room 501",
+            status="found",
+        )
+        res_claim = self.client.post(f'/api/v1/housekeeping/lost-found/{lf.id}/claim/', {
             "claimantName": "Lord Sterling Crawford",
             "verifiedBy": "Front Desk Lead"
         }, format='json')
@@ -208,18 +252,42 @@ class TestHMOSSpecificationEndpoints:
         assert res_claim.data['status'] == "claimed"
 
     def test_events_beo_folio_bridge(self):
-        res_events_folio = self.client.get('/api/v1/events/ev-1/folio/')
+        from apps.operations.models import BanquetEvent
+        ev = BanquetEvent.objects.create(
+            organization=self.org,
+            property=self.prop,
+            title="Fintech Summit",
+            client_name="Apex Capital",
+            start_date="2026-09-24 08:00",
+            end_date="2026-09-26 18:00",
+            attendee_count=200,
+            total_revenue=50000.00,
+        )
+        res_events_folio = self.client.get(f'/api/v1/events/{ev.id}/folio/')
         assert res_events_folio.status_code == status.HTTP_200_OK
         assert 'venueRental' in res_events_folio.data
         assert 'catering' in res_events_folio.data
         assert 'total' in res_events_folio.data
 
     def test_channel_mappings_bridge(self):
-        res_mappings = self.client.get('/api/v1/channels/ch-1/mappings/')
+        from apps.operations.models import OTAChannel, ChannelMapping
+        ch = OTAChannel.objects.create(
+            organization=self.org,
+            property=self.prop,
+            channel_name="Booking.com",
+        )
+        ChannelMapping.objects.create(
+            organization=self.org,
+            channel=ch,
+            pms_room_type_id=str(self.room_type.id),
+            pms_name=self.room_type.name,
+            ota_room_code="BK-EXEC-K",
+        )
+        res_mappings = self.client.get(f'/api/v1/channels/{ch.id}/mappings/')
         assert res_mappings.status_code == status.HTTP_200_OK
         assert len(res_mappings.data) >= 1
 
-        res_post_map = self.client.post('/api/v1/channels/ch-1/mappings/', {
+        res_post_map = self.client.post(f'/api/v1/channels/{ch.id}/mappings/', {
             "pmsRoomTypeId": str(self.room_type.id),
             "otaRoomCode": "BK-TEST-SUITE"
         }, format='json')
