@@ -7,6 +7,8 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     PlatformStatsView,
     PlatformTenantViewSet,
+    PlatformPlanViewSet,
+    PlatformBillingRecordViewSet,
     PlatformUserViewSet,
     PlatformAuditLogViewSet,
     PlatformSystemHealthView,
@@ -14,6 +16,8 @@ from .views import (
 
 router = DefaultRouter()
 router.register(r'tenants', PlatformTenantViewSet, basename='platform-tenants')
+router.register(r'plans', PlatformPlanViewSet, basename='platform-plans')
+router.register(r'billing-records', PlatformBillingRecordViewSet, basename='platform-billing-records')
 router.register(r'users', PlatformUserViewSet, basename='platform-users')
 
 urlpatterns = [

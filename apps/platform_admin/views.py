@@ -1,17 +1,39 @@
 """
 Views for the Cross-Tenant Platform SuperAdmin Control Center.
-Implements Section 6 of Multi-Tenant SaaS Architecture Blueprint.
+Provides real metrics from configured subscriptions/financial records,
+tenant provisioning, subscription plan/entitlement management, platform users,
+persisted audit logs, and real infrastructure health probes.
 """
+import uuid
+from django.contrib.auth.password_validation import validate_password
+from django.core.cache import cache
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db.models import Count
+from django.utils import timezone
 from rest_framework import viewsets, status
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.decorators import action
-from django.utils import timezone
 
-from apps.organizations.models import Organization
 from apps.accounts.models import User
+from apps.accounts.services import revoke_user_tokens
+from apps.organizations.models import (
+    Organization,
+    OrganizationSubscription,
+    SubscriptionBillingRecord,
+    SubscriptionPlan,
+)
+from apps.organizations.serializers import (
+    OrganizationSubscriptionSerializer,
+    SubscriptionBillingRecordSerializer,
+    SubscriptionPlanSerializer,
+)
+from apps.organizations.services import SubscriptionEntitlementService, SubscriptionService
 from apps.properties.models import Property
 from apps.rooms.models import Room
+from apps.reservations.models import Reservation
+from common.auditing import emit_audit_event
+from .models import PlatformAuditLog
 from .permissions import IsPlatformSuperAdmin
 from .serializers import (
     PlatformTenantSerializer,
@@ -21,10 +43,32 @@ from .serializers import (
 )
 
 
+def _check_database_health() -> bool:
+    from django.db import connection
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+        return True
+    except Exception:
+        return False
+
+
+def _check_cache_health() -> bool:
+    probe_key = f"hmos:health:{uuid.uuid4().hex}"
+    try:
+        cache.set(probe_key, "ok", timeout=10)
+        val = cache.get(probe_key)
+        cache.delete(probe_key)
+        return val == "ok"
+    except Exception:
+        return False
+
+
 class PlatformStatsView(APIView):
     """
-    Returns global platform KPIs for SaaS owners:
-    Active tenant organizations, total users, key inventory, ARR/MRR.
+    Returns global platform KPIs for SaaS owners.
+    MRR, ARR, and recognized revenue are derived strictly from configured
+    SubscriptionPlan/OrganizationSubscription terms and PAID billing records.
     """
     permission_classes = [IsPlatformSuperAdmin]
 
@@ -36,8 +80,8 @@ class PlatformStatsView(APIView):
         total_users = User.objects.count()
         active_users = User.objects.filter(is_active=True).count()
 
-        total_properties = Property.objects.count()
-        total_rooms = Room.objects.count()
+        total_properties = Property.all_objects.filter(is_active=True).count()
+        total_rooms = Room.objects.filter(is_active=True).count()
 
         tier_counts = {
             'starter': Organization.objects.filter(subscription_tier='STARTER', is_active=True).count(),
@@ -45,13 +89,8 @@ class PlatformStatsView(APIView):
             'enterprise': Organization.objects.filter(subscription_tier='ENTERPRISE', is_active=True).count(),
         }
 
-        # Pricing model: Starter ($199/mo), Professional ($499/mo), Enterprise ($1,299/mo)
-        estimated_mrr = (
-            tier_counts['starter'] * 199 +
-            tier_counts['professional'] * 499 +
-            tier_counts['enterprise'] * 1299
-        )
-        estimated_arr = estimated_mrr * 12
+        rev = SubscriptionService.compute_platform_revenue_metrics()
+        db_ok = _check_database_health()
 
         stats_payload = {
             'total_tenants': total_tenants,
@@ -62,12 +101,13 @@ class PlatformStatsView(APIView):
             'total_properties': total_properties,
             'total_rooms': total_rooms,
             'tier_counts': tier_counts,
-            'estimated_mrr': estimated_mrr,
-            'estimated_arr': estimated_arr,
-            'mrr': estimated_mrr,
-            'arr': estimated_arr,
-            'system_status': 'healthy',
-            'database': 'operational',
+            'paying_tenants': rev['paying_tenants'],
+            'trial_tenants': rev['trial_tenants'],
+            'recognized_subscription_revenue': rev['recognized_subscription_revenue'],
+            'mrr': rev['mrr'],
+            'arr': rev['arr'],
+            'system_status': 'healthy' if db_ok else 'degraded',
+            'database': 'operational' if db_ok else 'unreachable',
             'version': '2.4.0-enterprise',
             'timestamp': timezone.now().isoformat(),
         }
@@ -81,11 +121,13 @@ class PlatformStatsView(APIView):
 
 class PlatformTenantViewSet(viewsets.ModelViewSet):
     """
-    Cross-Tenant Workspace Provisioning & Lifecycle Controller.
-    Allows SuperAdmins to provision, audit, toggle status, and set tiers.
+    Cross-Tenant Workspace Provisioning, Subscription & Lifecycle Controller.
     """
     permission_classes = [IsPlatformSuperAdmin]
-    queryset = Organization.objects.all().order_by('-created_at')
+    queryset = Organization.objects.select_related('subscription__plan').annotate(
+        _users_count=Count('users', distinct=True),
+        _properties_count=Count('properties_property_set', distinct=True),
+    ).order_by('-created_at')
     filterset_fields = ['is_active', 'subscription_tier']
     search_fields = ['name', 'code', 'contact_email']
 
@@ -97,8 +139,12 @@ class PlatformTenantViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'], url_path='toggle-status')
     def toggle_status(self, request, pk=None):
         org = self.get_object()
-        org.is_active = not org.is_active
-        org.save(update_fields=['is_active', 'updated_at'])
+        SubscriptionService.set_organization_active(
+            org,
+            is_active=not org.is_active,
+            actor=request.user,
+            reason=request.data.get('reason', ''),
+        )
         return Response({
             'success': True,
             'is_active': org.is_active,
@@ -109,18 +155,128 @@ class PlatformTenantViewSet(viewsets.ModelViewSet):
     def set_tier(self, request, pk=None):
         org = self.get_object()
         tier = (request.data.get('subscription_tier') or 'ENTERPRISE').upper()
-        if tier not in ['STARTER', 'PROFESSIONAL', 'ENTERPRISE']:
-            return Response(
-                {'success': False, 'error': 'Invalid subscription tier.'},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-        org.subscription_tier = tier
-        org.save(update_fields=['subscription_tier', 'updated_at'])
+        SubscriptionService.change_plan(
+            org,
+            target_tier=tier,
+            billing_cycle=request.data.get('billing_cycle'),
+            actor=request.user,
+            check_downgrade_limits=bool(request.data.get('enforce_limits', False)),
+        )
         return Response({
             'success': True,
             'subscription_tier': org.subscription_tier.lower(),
             'message': f"Subscription tier for '{org.name}' updated to {tier}."
         })
+
+    @action(detail=True, methods=['get', 'post'], url_path='subscription')
+    def subscription(self, request, pk=None):
+        org = self.get_object()
+        sub = SubscriptionService.ensure_subscription(org)
+        if request.method == 'GET':
+            return Response({
+                'success': True,
+                'subscription': OrganizationSubscriptionSerializer(sub).data,
+                'entitlements': SubscriptionEntitlementService.get_effective_entitlements(org),
+            })
+
+        # Update subscription fields / overrides / lifecycle dates
+        allowed_fields = (
+            'status', 'billing_cycle', 'contracted_monthly_amount',
+            'trial_starts_at', 'trial_ends_at',
+            'current_period_start', 'current_period_end', 'expires_at',
+            'custom_max_properties', 'custom_max_users', 'custom_max_rooms',
+            'custom_enabled_modules', 'custom_feature_flags',
+        )
+        update_data = {k: request.data[k] for k in allowed_fields if k in request.data}
+        if 'plan_code' in request.data:
+            plan = SubscriptionPlan.objects.filter(code=str(request.data['plan_code']).upper()).first()
+            if not plan:
+                return Response({'error': 'Subscription plan code not found.'}, status=status.HTTP_404_NOT_FOUND)
+            sub.plan = plan
+            org.subscription_tier = plan.code
+            org.save(update_fields=['subscription_tier', 'updated_at'])
+
+        for field, val in update_data.items():
+            setattr(sub, field, val)
+        sub.save()
+
+        if sub.status in ('SUSPENDED', 'CANCELLED', 'EXPIRED') and org.is_active:
+            org.is_active = False
+            org.save(update_fields=['is_active', 'updated_at'])
+        elif sub.status in ('ACTIVE', 'TRIAL') and not org.is_active:
+            org.is_active = True
+            org.save(update_fields=['is_active', 'updated_at'])
+
+        emit_audit_event(
+            action='PLATFORM_SUBSCRIPTION_UPDATED',
+            actor=request.user,
+            organization=org,
+            resource_type='OrganizationSubscription',
+            resource_id=str(sub.id),
+            metadata={'status': sub.status, 'fields': list(update_data.keys())},
+        )
+        return Response({
+            'success': True,
+            'subscription': OrganizationSubscriptionSerializer(sub).data,
+            'entitlements': SubscriptionEntitlementService.get_effective_entitlements(org),
+        })
+
+    @action(detail=True, methods=['get'], url_path='analytics')
+    def analytics(self, request, pk=None):
+        org = self.get_object()
+        ent = SubscriptionEntitlementService.get_effective_entitlements(org)
+        return Response({
+            'success': True,
+            'organization_id': str(org.id),
+            'organization_code': org.code,
+            'entitlements': ent,
+            'counts': {
+                'properties': Property.all_objects.filter(organization=org, is_active=True).count(),
+                'users': User.objects.filter(organization=org, is_active=True).count(),
+                'rooms': Room.objects.filter(property__organization=org, is_active=True).count(),
+                'reservations': Reservation.all_objects.filter(organization=org).count(),
+            },
+        })
+
+
+class PlatformPlanViewSet(viewsets.ModelViewSet):
+    """Manage centralized SubscriptionPlan pricing, limits, modules, and feature entitlements."""
+    permission_classes = [IsPlatformSuperAdmin]
+    queryset = SubscriptionPlan.objects.all().order_by('monthly_price', 'code')
+    serializer_class = SubscriptionPlanSerializer
+    lookup_field = 'code'
+
+    def get_object(self):
+        lookup_val = self.kwargs.get(self.lookup_field)
+        try:
+            uuid.UUID(str(lookup_val))
+            return SubscriptionPlan.objects.get(id=lookup_val)
+        except (ValueError, TypeError, SubscriptionPlan.DoesNotExist):
+            return super().get_object()
+
+
+class PlatformBillingRecordViewSet(viewsets.ModelViewSet):
+    """Manage authoritative SaaS subscription invoices / financial billing records."""
+    permission_classes = [IsPlatformSuperAdmin]
+    queryset = SubscriptionBillingRecord.objects.select_related('organization', 'subscription').order_by('-created_at')
+    serializer_class = SubscriptionBillingRecordSerializer
+    filterset_fields = ['organization', 'status', 'currency']
+
+    @action(detail=True, methods=['post'], url_path='mark-paid')
+    def mark_paid(self, request, pk=None):
+        rec = self.get_object()
+        rec.status = 'PAID'
+        rec.paid_at = timezone.now()
+        rec.save(update_fields=['status', 'paid_at'])
+        emit_audit_event(
+            action='SUBSCRIPTION_INVOICE_PAID',
+            actor=request.user,
+            organization=rec.organization,
+            resource_type='SubscriptionBillingRecord',
+            resource_id=str(rec.id),
+            metadata={'invoice_number': rec.invoice_number, 'amount': str(rec.amount)},
+        )
+        return Response({'success': True, 'record': self.get_serializer(rec).data})
 
 
 class PlatformUserViewSet(viewsets.ModelViewSet):
@@ -136,20 +292,27 @@ class PlatformUserViewSet(viewsets.ModelViewSet):
 
     def create(self, request, *args, **kwargs):
         email = request.data.get('email')
-        username = request.data.get('username') or email.split('@')[0]
-        password = request.data.get('password') or 'Password123!'
+        username = request.data.get('username') or (email.split('@')[0] if email else '')
+        password = request.data.get('password')
         first_name = request.data.get('first_name', '')
         last_name = request.data.get('last_name', '')
         role = request.data.get('role', 'FRONT_DESK')
         org_id = request.data.get('organization')
         phone_number = request.data.get('phone_number', '')
 
-        if not email:
-            return Response({'error': 'Email is required.'}, status=status.HTTP_400_BAD_REQUEST)
+        if not email or not password:
+            return Response({'error': 'Email and password are required.'}, status=status.HTTP_400_BAD_REQUEST)
         if User.objects.filter(email=email).exists():
             return Response({'error': 'User with this email already exists.'}, status=status.HTTP_400_BAD_REQUEST)
 
         org = Organization.objects.filter(id=org_id).first() if org_id else None
+        if org and role != 'SUPER_ADMIN':
+            SubscriptionEntitlementService.assert_can_create_user(org)
+
+        try:
+            validate_password(password)
+        except DjangoValidationError as exc:
+            return Response({'error': exc.messages[0]}, status=status.HTTP_400_BAD_REQUEST)
 
         user = User.objects.create_user(
             email=email,
@@ -162,7 +325,14 @@ class PlatformUserViewSet(viewsets.ModelViewSet):
             phone_number=phone_number,
             is_active=True
         )
-
+        emit_audit_event(
+            action='PLATFORM_USER_CREATED',
+            actor=request.user,
+            organization=org,
+            resource_type='User',
+            resource_id=str(user.id),
+            metadata={'role': role},
+        )
         serializer = self.get_serializer(user)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
@@ -170,13 +340,25 @@ class PlatformUserViewSet(viewsets.ModelViewSet):
     def reset_password(self, request, pk=None):
         user = self.get_object()
         new_password = request.data.get('new_password')
-        if not new_password or len(new_password) < 6:
+        if not new_password:
+            return Response({'success': False, 'error': 'new_password is required.'}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            validate_password(new_password, user)
+        except DjangoValidationError as exc:
             return Response(
-                {'success': False, 'error': 'New password must be at least 6 characters.'},
+                {'success': False, 'error': exc.messages[0]},
                 status=status.HTTP_400_BAD_REQUEST
             )
         user.set_password(new_password)
         user.save(update_fields=['password'])
+        revoke_user_tokens(user=user, bump_version=True)
+        emit_audit_event(
+            action='PLATFORM_PASSWORD_RESET',
+            actor=request.user,
+            organization=user.organization,
+            resource_type='User',
+            resource_id=str(user.id),
+        )
         return Response({
             'success': True,
             'message': f"Password for '{user.email}' has been reset successfully."
@@ -187,6 +369,15 @@ class PlatformUserViewSet(viewsets.ModelViewSet):
         user = self.get_object()
         user.is_active = not user.is_active
         user.save(update_fields=['is_active'])
+        if not user.is_active:
+            revoke_user_tokens(user=user, bump_version=True)
+        emit_audit_event(
+            action='PLATFORM_USER_ACTIVATED' if user.is_active else 'PLATFORM_USER_DEACTIVATED',
+            actor=request.user,
+            organization=user.organization,
+            resource_type='User',
+            resource_id=str(user.id),
+        )
         return Response({
             'success': True,
             'is_active': user.is_active,
@@ -203,6 +394,15 @@ class PlatformUserViewSet(viewsets.ModelViewSet):
         user.organization = org
         user.role = role
         user.save(update_fields=['organization', 'role'])
+        revoke_user_tokens(user=user, bump_version=True)
+        emit_audit_event(
+            action='PLATFORM_USER_TENANT_ASSIGNED',
+            actor=request.user,
+            organization=org,
+            resource_type='User',
+            resource_id=str(user.id),
+            metadata={'role': role},
+        )
 
         return Response({
             'success': True,
@@ -212,62 +412,41 @@ class PlatformUserViewSet(viewsets.ModelViewSet):
 
 class PlatformAuditLogViewSet(APIView):
     """
-    Chronological security and operational audit stream for SaaS Owners.
+    Persisted chronological security and operational audit stream for SaaS Owners.
     """
     permission_classes = [IsPlatformSuperAdmin]
 
     def get(self, request):
-        logs = []
-        recent_orgs = Organization.objects.order_by('-created_at')[:10]
-        for org in recent_orgs:
-            logs.append({
-                'id': f"audit-org-{org.id}",
-                'actor_email': org.contact_email,
-                'action': 'PROVISION',
-                'resource_type': 'TENANT_ORGANIZATION',
-                'resource_id': str(org.id),
-                'description': f"Hotel organization '{org.name}' ({org.code}) provisioned with {org.subscription_tier} tier.",
-                'ip_address': '127.0.0.1',
-                'timestamp': org.created_at.isoformat(),
-            })
+        qs = PlatformAuditLog.objects.select_related('organization', 'actor').order_by('-timestamp')
+        action_filter = request.query_params.get('action')
+        resource_filter = request.query_params.get('resource_type')
+        org_id = request.query_params.get('organization_id')
+        if action_filter:
+            qs = qs.filter(action=action_filter)
+        if resource_filter:
+            qs = qs.filter(resource_type=resource_filter)
+        if org_id:
+            qs = qs.filter(organization_id=org_id)
 
-        recent_users = User.objects.order_by('-date_joined')[:10]
-        for u in recent_users:
-            logs.append({
-                'id': f"audit-user-{u.id}",
-                'actor_email': u.email,
-                'action': 'USER_CREATE',
-                'resource_type': 'USER_ACCOUNT',
-                'resource_id': str(u.id),
-                'description': f"User account '{u.email}' created with role '{u.role}'.",
-                'ip_address': '127.0.0.1',
-                'timestamp': u.date_joined.isoformat(),
-            })
-
-        logs.sort(key=lambda x: x['timestamp'], reverse=True)
-        return Response({'success': True, 'count': len(logs), 'results': logs[:25]})
+        records = list(qs[:50])
+        serialized = PlatformAuditLogSerializer(records, many=True).data
+        return Response({'success': True, 'count': len(serialized), 'results': serialized})
 
 
 class PlatformSystemHealthView(APIView):
     """
-    Telemetry and infrastructure status for SaaS Owners.
+    Live infrastructure health check for SaaS Owners (real DB + cache probes).
     """
     permission_classes = [IsPlatformSuperAdmin]
 
     def get(self, request):
-        from django.db import connection
-        db_ok = True
-        try:
-            with connection.cursor() as cursor:
-                cursor.execute("SELECT 1")
-        except Exception:
-            db_ok = False
+        db_ok = _check_database_health()
+        cache_ok = _check_cache_health()
 
         return Response({
-            'status': 'healthy' if db_ok else 'degraded',
+            'status': 'healthy' if (db_ok and cache_ok) else 'degraded',
             'database': 'operational' if db_ok else 'unreachable',
-            'cache': 'operational',
-            'asgi_gateway': 'connected',
+            'cache': 'operational' if cache_ok else 'unavailable',
             'version': '2.4.0-enterprise',
             'timestamp': timezone.now().isoformat(),
         })

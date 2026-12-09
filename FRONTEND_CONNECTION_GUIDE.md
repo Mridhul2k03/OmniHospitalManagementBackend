@@ -1,11 +1,14 @@
 # Omni Hospitality Management Operating System (HMOS)
 ## Frontend-to-Backend Integration & Connection Guide
 
+> [!NOTE]
+> All hostnames, tenant codes, tokens, and JSON examples below are **illustrative documentation examples** — do not hardcode sample tenant IDs or fake metrics in application UI code.
+
 **Target Architecture:** React 19 / TypeScript / Vite / Tailwind CSS / Axios / TanStack Query  
-**Backend Architecture:** Python 3.12+ / Django 5.x / Django REST Framework / Django Channels (WebSockets)  
-**Standard Base API URL:** `http://127.0.0.1:8000/api/v1/` (configured via Vite proxy `/api/v1`)  
-**WebSocket Gateway:** `ws://127.0.0.1:8000/ws/`  
-**Tenant Scoping:** Handled via `X-Tenant-ID` request header or `omni_tenant_id` cookie.  
+**Backend Architecture:** Python 3.12+ / Django 6.x / Django REST Framework / Django Channels (Daphne + Redis) / Celery  
+**Standard Base API URL:** `/api/v1/` (OpenAPI Schema: `/api/schema/`, Swagger UI: `/api/schema/swagger-ui/`, ReDoc: `/api/schema/redoc/`)  
+**WebSocket Gateway:** `ws://<host>/ws/` (or `wss://<host>/ws/` in production)  
+**Tenant & Property Scoping:** `X-Tenant-ID` (Organization UUID or code), `X-Property-ID` (Property UUID), and `X-Correlation-ID` request headers.  
 
 ---
 
@@ -24,8 +27,8 @@ VITE_BACKEND_URL=http://127.0.0.1:8000
 # WebSocket Gateway
 VITE_WS_GATEWAY_URL=ws://127.0.0.1:8000/ws/
 
-# Default Tenant Context (if not yet selected)
-VITE_DEFAULT_TENANT_ID=oxford-crest
+# Optional: pre-fill organization code only if single-tenant branded deploy (leave blank for multi-tenant SaaS)
+VITE_DEFAULT_TENANT_ID=
 ```
 
 ---
@@ -63,32 +66,52 @@ export default defineConfig({
 ## 2. Core API Client Setup (`src/api/client/axios.ts`)
 
 The Django backend enforces:
-1. **Dual-Mode Authentication:** HttpOnly cookies (`access_token`, `refresh_token`) + optional `Authorization: Bearer <token>`.
-2. **Multi-Tenancy:** `X-Tenant-ID` header required on all operational endpoints.
-3. **Standard Response Wrapper:** All responses arrive wrapped in `{ success: true, data: ..., meta: { ... } }`.
+1. **Dual-Mode Authentication:** HttpOnly cookies (`access_token`, `refresh_token`) + optional `Authorization: Bearer <token>`, plus `X-CSRFToken` double-submit validation (`GET /api/v1/auth/csrf/`) for cookie-authenticated unsafe methods (`POST`/`PUT`/`PATCH`/`DELETE`).
+2. **Multi-Tenancy & Property Scoping:** Validated `X-Tenant-ID` and optional `X-Property-ID` headers (`X-Correlation-ID` echoed in `meta.request_id`).
+3. **Standard Response & Error Envelopes:** Paginated ViewSets return `{ success: true, data: [...], results: [...], meta: { count, total_pages, current_page, page_size, next, previous, request_id } }`; errors return `{ success: false, error: { code, message, details }, meta: { request_id, timestamp } }`. Operational `/api/v1/` list views return JSON arrays directly for backward compatibility.
 
 ```typescript
 import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
 
+function readCookie(name: string): string | null {
+  const match = document.cookie.match(new RegExp(`(^| )${name}=([^;]+)`));
+  return match ? decodeURIComponent(match[2]) : null;
+}
+
 export const apiClient = axios.create({
   baseURL: import.meta.env.VITE_API_BASE_URL || '/api/v1',
-  withCredentials: true, // CRITICAL: Ensures browser sends HttpOnly JWT cookies
+  withCredentials: true, // CRITICAL: Sends HttpOnly JWT cookies & CSRF cookie
   headers: {
     'Content-Type': 'application/json',
     'Accept': 'application/json',
   },
 });
 
-// Request Interceptor: Attach Tenant Header & Bearer Token fallback
+// Request Interceptor: Attach Tenant, Property, CSRF, Correlation & Bearer headers
 apiClient.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
-    // 1. Multi-Tenant context resolution
-    const activeTenantId = localStorage.getItem('omni_active_tenant_id') || 
-                           import.meta.env.VITE_DEFAULT_TENANT_ID || 
-                           'oxford-crest';
-    config.headers.set('X-Tenant-ID', activeTenantId);
+    const activeTenantId = localStorage.getItem('omni_active_tenant_id') || import.meta.env.VITE_DEFAULT_TENANT_ID;
+    if (activeTenantId) {
+      config.headers.set('X-Tenant-ID', activeTenantId);
+    }
 
-    // 2. Bearer token fallback if cookies are not used or in cross-domain mode
+    const activePropertyId = localStorage.getItem('omni_active_property_id');
+    if (activePropertyId) {
+      config.headers.set('X-Property-ID', activePropertyId);
+    }
+
+    if (!config.headers.has('X-Correlation-ID') && typeof crypto !== 'undefined' && crypto.randomUUID) {
+      config.headers.set('X-Correlation-ID', crypto.randomUUID());
+    }
+
+    const method = (config.method || 'GET').toUpperCase();
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
+      const csrfToken = readCookie('csrftoken');
+      if (csrfToken) {
+        config.headers.set('X-CSRFToken', csrfToken);
+      }
+    }
+
     const token = localStorage.getItem('omni_access_token');
     if (token && !config.headers.has('Authorization')) {
       config.headers.set('Authorization', `Bearer ${token}`);
@@ -99,28 +122,34 @@ apiClient.interceptors.request.use(
   (error) => Promise.reject(error)
 );
 
-// Response Interceptor: Unpack Standard Envelope & Handle 401 Refresh
+// Response Interceptor: Preserve Paginated Meta / Unwrap Envelopes / Refresh on 401
 apiClient.interceptors.response.use(
   (response) => {
-    // Binary file downloads (PDF, CSV) bypass envelope unpacking
     if (response.config.responseType === 'blob') {
       return response.data;
     }
-    // Automatically unwrap the standard DRF envelope if present
-    if (response.data && response.data.success !== undefined && response.data.data !== undefined) {
-      return response.data.data;
+    const body = response.data;
+    if (body && body.success === true && body.meta && Array.isArray(body.results)) {
+      return body; // Keep full pagination metadata (count, total_pages, current_page)
     }
-    return response.data;
+    if (body && body.success !== undefined && body.data !== undefined) {
+      return body.data;
+    }
+    return body;
   },
   async (error: AxiosError) => {
     const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean };
 
-    // Auto-refresh access token if 401 received
-    if (error.response?.status === 401 && !originalRequest._retry && !originalRequest.url?.includes('/auth/login/')) {
+    if (
+      error.response?.status === 401 &&
+      !originalRequest._retry &&
+      !originalRequest.url?.includes('/auth/login/') &&
+      !originalRequest.url?.includes('/auth/refresh/')
+    ) {
       originalRequest._retry = true;
       try {
         const refresh = localStorage.getItem('omni_refresh_token');
-        await axios.post('/api/v1/auth/refresh/', { refresh }, { withCredentials: true });
+        await axios.post('/api/v1/auth/refresh/', refresh ? { refresh } : {}, { withCredentials: true });
         return apiClient(originalRequest);
       } catch (refreshErr) {
         localStorage.removeItem('omni_access_token');
@@ -131,44 +160,93 @@ apiClient.interceptors.response.use(
       }
     }
 
-    return Promise.reject(error.response?.data || error.message);
+    return Promise.reject(error.response?.data || { success: false, error: { code: 'NETWORK_ERROR', message: error.message } });
   }
 );
 ```
 
+### 2.1 Auth, OTP Registration, Tenant/Property Switching & Permissions (`src/api/endpoints/auth.api.ts`)
+
+```typescript
+export const authApi = {
+  initCsrf: () => apiClient.get('/auth/csrf/'),
+  login: (email: string, password: string) => apiClient.post('/auth/login/', { email, password }),
+  logout: () => apiClient.post('/auth/logout/', {}),
+  getMe: () => apiClient.get('/auth/me/'),
+  getPermissions: () => apiClient.get('/auth/permissions/'),
+  switchTenant: (tenantId: string) => apiClient.post('/auth/switch-tenant/', { tenant_id: tenantId }),
+  switchProperty: (propertyId: string) => apiClient.post('/auth/switch-property/', { property_id: propertyId }),
+  sendOtp: (target: string, channel: 'email' | 'phone', purpose: 'register' | 'reset_password' = 'register') =>
+    apiClient.post('/auth/send-otp/', { target, channel, purpose }),
+  verifyOtp: (target: string, otp: string, purpose: 'register' | 'reset_password' = 'register') =>
+    apiClient.post('/auth/verify-otp/', { target, otp, purpose }),
+  registerWithOtp: (payload: {
+    verification_token: string;
+    email?: string;
+    phone?: string;
+    password: string;
+    organization_name: string;
+    first_name: string;
+    last_name: string;
+  }) => apiClient.post('/auth/register/', payload),
+};
+```
+
 ---
 
-## 3. Real-Time WebSockets Client (`src/hooks/useWebSocket.ts`)
+## 3. Real-Time WebSockets & Event Recovery Client (`src/hooks/useWebSocket.ts`)
 
-Subscribes to operational broadcasts from Django Channels:
+Connects using `access_token` HttpOnly cookie (browser default when proxied via `/ws/`) or `Sec-WebSocket-Protocol: bearer.<jwt>`, subscribes to authorized property channels, acknowledges deliveries, and replays missed events on reconnect via `GET /api/v1/events/replay/`:
 
 ```typescript
 import { useEffect, useRef, useState, useCallback } from 'react';
 
-export interface WebSocketEvent<T = any> {
-  type: 'KOT_ORDER_FIRED' | 'KOT_STATUS_CHANGED' | 'ROOM_STATUS_CHANGED' | 'GUEST_CHECKED_IN';
-  data: T;
+export interface OutboxEnvelope<T = any> {
+  channel: string;
+  payload: {
+    eventId?: string;
+    eventVersion?: number;
+    sequenceNumber?: number;
+    event?: string;
+    status?: string;
+    data?: T;
+  };
 }
 
-export function useHotelWebSocket(propertyId: string = 'prop-001') {
+export function useHotelWebSocket(propertyId?: string, channels: string[] = ['property', 'kot', 'room_status', 'housekeeping']) {
   const [isConnected, setIsConnected] = useState(false);
-  const [lastMessage, setLastMessage] = useState<WebSocketEvent | null>(null);
+  const [lastMessage, setLastMessage] = useState<OutboxEnvelope | null>(null);
+  const lastSeqRef = useRef<number>(0);
   const wsRef = useRef<WebSocket | null>(null);
 
   const connect = useCallback(() => {
-    const wsUrl = `${import.meta.env.VITE_WS_GATEWAY_URL || 'ws://127.0.0.1:8000/ws/'}?property_id=${propertyId}`;
-    const ws = new WebSocket(wsUrl);
+    const wsUrl = import.meta.env.VITE_WS_GATEWAY_URL || 'ws://127.0.0.1:8000/ws/';
+    const token = localStorage.getItem('omni_access_token');
+    const ws = token ? new WebSocket(wsUrl, [`bearer.${token}`]) : new WebSocket(wsUrl);
     wsRef.current = ws;
 
     ws.onopen = () => {
-      console.log('✅ WebSocket connected to HMOS Gateway');
       setIsConnected(true);
+      if (propertyId) {
+        channels.forEach((ch) => {
+          ws.send(JSON.stringify({ action: 'subscribe', channel: `${ch}_${propertyId}` }));
+        });
+      }
+      if (lastSeqRef.current > 0) {
+        ws.send(JSON.stringify({ action: 'replay', channel: 'all', since: lastSeqRef.current, propertyId }));
+      }
     };
 
     ws.onmessage = (event) => {
       try {
-        const payload: WebSocketEvent = JSON.parse(event.data);
-        setLastMessage(payload);
+        const frame: OutboxEnvelope = JSON.parse(event.data);
+        setLastMessage(frame);
+        if (frame.payload?.sequenceNumber) {
+          lastSeqRef.current = Math.max(lastSeqRef.current, frame.payload.sequenceNumber);
+        }
+        if (frame.payload?.eventId && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ action: 'ack', eventId: frame.payload.eventId }));
+        }
       } catch (err) {
         console.error('Failed to parse WS frame:', err);
       }
@@ -176,23 +254,15 @@ export function useHotelWebSocket(propertyId: string = 'prop-001') {
 
     ws.onclose = () => {
       setIsConnected(false);
-      // Auto-reconnect after 3 seconds
       setTimeout(connect, 3000);
     };
 
-    ws.onerror = (err) => {
-      console.error('WebSocket Error:', err);
-      ws.close();
-    };
-  }, [propertyId]);
+    ws.onerror = () => ws.close();
+  }, [propertyId, channels.join(',')]);
 
   useEffect(() => {
     connect();
-    return () => {
-      if (wsRef.current) {
-        wsRef.current.close();
-      }
-    };
+    return () => wsRef.current?.close();
   }, [connect]);
 
   return { isConnected, lastMessage };
@@ -556,7 +626,7 @@ export const loyaltyApi = {
 
   // Respond to guest review
   respondToReview: (reviewId: string, responseText: string) => 
-    apiClient.post(`/loyalty/reviews/${reviewId}/respond/`, { responseText }),
+    apiClient.post(`/loyalty/${reviewId}/respond/`, { responseText }),
 
   // Create promo campaign
   createPromoCampaign: (payload: { name: string; promoCode: string; discountPercentage: number }) => 
@@ -595,16 +665,15 @@ export const propertiesApi = {
 
 ## 5. UI Integration Checklist & Verification
 
-Follow this checklist when linking the React components to backend APIs:
+See [API Standardization & Frontend Contracts](docs/api/API_STANDARDIZATION_AND_FRONTEND_CONTRACTS.md) and `schema.yml` for the complete endpoint inventory, permission scopes, and payload contracts.
 
 | Step | Action | Verification |
 |---|---|---|
-| **1** | Run `python manage.py seed_hotel_data` | Confirms tenant `oxford-crest` and rooms are present. |
-| **2** | Start Django backend on port 8000 | Verify `http://127.0.0.1:8000/api/v1/health/` returns `healthy`. |
-| **3** | Start Vite frontend with `npm run dev` | Access `http://localhost:5173/auth/login`. |
-| **4** | Check Network tab in Chrome DevTools | All requests should show `200 OK` with request header `X-Tenant-ID: oxford-crest`. |
-| **5** | Dynamic Pricing Hub (`/app/pricing`) | Verify surge multipliers load from `/api/v1/pricing/rules/` and manual rate overrides persist across page reload. |
-| **6** | Loyalty Hub (`/app/loyalty`) | Confirm tiers (Silver/Gold/Platinum) and reviews load from `/api/v1/loyalty/tiers/` and `/api/v1/loyalty/reviews/`. |
-| **7** | Executive Dashboard (`/app/corporate`) | Metrics ($3.38M revenue, 91.5% occupancy) reflect API response from `/api/v1/executive/kpis/`. |
-| **8** | Front Desk & Reservations | Click "Create Walk-In" or test Digital Check-in to verify that bookings create real reservation records. |
-| **9** | Real-Time KDS (`/app/kds`) | Place an order from POS (`/app/pos`); verify the ticket appears instantly on the KDS board without manual refresh. |
+| **1** | Start Django/Daphne backend (`daphne -p 8000 config.asgi:application`) | `GET /api/v1/health/` and `/api/schema/` return `200 OK`. |
+| **2** | Initialize CSRF & authenticate (`GET /api/v1/auth/csrf/`, `POST /api/v1/auth/login/`) | Sets HttpOnly cookies and returns `roles`, `permissions`, `enabled_modules`, and `allowed_routes`. |
+| **3** | Fetch effective RBAC & subscription state (`GET /api/v1/auth/permissions/`) | Gate frontend navigation and buttons strictly using `enabled_modules` and `resource_matrix` (backend still enforces default-deny). |
+| **4** | Multi-property switching (`POST /api/v1/auth/switch-property/`) | Persists `omni_active_property_id` and attaches `X-Property-ID` on requests. |
+| **5** | Dynamic Pricing (`/api/v1/pricing/effective-rates/` & `/rules/`) | Shows live occupancy pace from real room records and deterministic override/priority resolution. |
+| **6** | Loyalty Hub (`/api/v1/loyalty/tiers/`, `/members/`, `/reviews/`) | Handles empty states (`hasData: false`) and real DB aggregations cleanly. |
+| **7** | Executive & Shareholder (`/api/v1/executive/kpis/`, `/shareholder/assets/`) | Metrics reflect authorized DB records only; shareholders see authorized assets, own dividends, and certified filings only. |
+| **8** | Real-Time KDS & Ops (`/ws/` + `GET /api/v1/events/replay/`) | Authenticated WebSocket subscribes to `{domain}_{propertyId}`, acks events, and replays missed events cleanly on reconnect. |

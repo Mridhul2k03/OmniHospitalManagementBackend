@@ -62,6 +62,12 @@ class ShareholderProfile(TenantScopedModel):
     user = models.OneToOneField(
         'accounts.User', on_delete=models.CASCADE, related_name='shareholder_profile'
     )
+    authorized_properties = models.ManyToManyField(
+        'properties.Property',
+        blank=True,
+        related_name='authorized_shareholders',
+        help_text="Explicitly authorized properties visible to this shareholder (empty inherits org scope).",
+    )
     ownership_units = models.PositiveIntegerField(default=0)
     ownership_percentage = models.DecimalField(max_digits=5, decimal_places=2, default=0.00)
     investment_date = models.DateField(null=True, blank=True)
@@ -71,6 +77,12 @@ class ShareholderProfile(TenantScopedModel):
     class Meta(TenantScopedModel.Meta):
         verbose_name = "Shareholder Profile"
         verbose_name_plural = "Shareholder Profiles"
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(ownership_percentage__gte=0) & models.Q(ownership_percentage__lte=100),
+                name='shareholder_ownership_pct_0_100',
+            ),
+        ]
 
     def __str__(self):
         return f"{self.user.full_name} - {self.ownership_percentage}% ({self.ownership_units} units)"
@@ -97,6 +109,12 @@ class DividendDistribution(TenantScopedModel):
     class Meta(TenantScopedModel.Meta):
         verbose_name = "Dividend Distribution"
         verbose_name_plural = "Dividend Distributions"
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(amount__gte=0),
+                name='dividend_nonneg_amount',
+            ),
+        ]
 
     def __str__(self):
         return f"{self.shareholder.user.full_name} - {self.period_label}: {self.amount} {self.currency}"

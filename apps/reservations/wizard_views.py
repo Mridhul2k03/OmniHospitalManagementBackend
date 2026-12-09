@@ -1,10 +1,12 @@
 """
 Contactless Digital Check-In Wizard endpoint.
 """
+import uuid
 from rest_framework import serializers, status
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import AllowAny
+from apps.organizations.models import Organization
 from apps.reservations.models import Reservation
 from apps.frontoffice.services import FrontOfficeService
 
@@ -36,10 +38,40 @@ class CheckInWizardView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
+        if request.user and request.user.is_authenticated:
+            qs = Reservation.objects.for_user(request.user)
+        else:
+            raw_tenant = (
+                request.headers.get('X-Tenant-ID')
+                or request.COOKIES.get('omni_tenant_id')
+                or request.data.get('organization_id')
+                or ''
+            ).strip()
+            if not raw_tenant or raw_tenant in ('null', 'undefined'):
+                return Response(
+                    {
+                        'success': False,
+                        'error': {
+                            'code': 'TENANT_CONTEXT_REQUIRED',
+                            'message': 'X-Tenant-ID header is required for self-service check-in.',
+                        },
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            try:
+                lookup = {'id': uuid.UUID(raw_tenant)}
+            except (ValueError, TypeError):
+                lookup = {'code': raw_tenant.lower()}
+            org = Organization.objects.filter(is_active=True, **lookup).first()
+            if not org:
+                return Response(
+                    {'success': False, 'error': {'code': 'FORBIDDEN', 'message': 'Invalid or inactive organization.'}},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            qs = Reservation.objects.filter(organization=org)
+
         try:
-            reservation = Reservation.objects.get(
-                confirmation_code=data['reservation_code']
-            )
+            reservation = qs.get(confirmation_code=data['reservation_code'])
         except Reservation.DoesNotExist:
             return Response(
                 {'success': False, 'error': {'code': 'NOT_FOUND', 'message': f"Reservation {data['reservation_code']} not found."}},

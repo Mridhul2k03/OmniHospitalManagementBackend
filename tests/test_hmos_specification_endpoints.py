@@ -99,10 +99,23 @@ class TestHMOSSpecificationEndpoints:
         assert res_tiers.status_code == status.HTTP_200_OK
         assert 'silverCount' in res_tiers.data
         assert 'platinumCount' in res_tiers.data
+        assert res_tiers.data['silverCount'] == 0
+        assert res_tiers.data['platinumCount'] == 0
 
+        res_empty_members = self.client.get('/api/v1/loyalty/members/')
+        assert res_empty_members.status_code == status.HTTP_200_OK
+        assert res_empty_members.data == []
+
+        LoyaltyMember.objects.create(
+            organization=self.org,
+            guest_name="Test Member",
+            guest_email="member@oxfordtest.com",
+            tier="platinum",
+            points=5000,
+        )
         res_members = self.client.get('/api/v1/loyalty/members/')
         assert res_members.status_code == status.HTTP_200_OK
-        assert len(res_members.data) >= 1
+        assert len(res_members.data) == 1
 
         review = GuestReview.objects.create(
             organization=self.org,

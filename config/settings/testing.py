@@ -1,0 +1,45 @@
+"""
+Dedicated test settings for deterministic, fast, isolated automated test runs.
+"""
+from .base import *
+
+DEBUG = False
+
+# Deterministic in-memory channel layer, synchronous Celery, and email outbox
+WS_ALLOW_QUERY_TOKEN = True
+CELERY_TASK_ALWAYS_EAGER = True
+CELERY_TASK_EAGER_PROPAGATES = True
+CHANNEL_LAYERS = {
+    'default': {
+        'BACKEND': 'channels.layers.InMemoryChannelLayer',
+    }
+}
+
+EMAIL_BACKEND = 'django.core.mail.backends.locmem.EmailBackend'
+STATICFILES_STORAGE = 'django.contrib.staticfiles.storage.StaticFilesStorage'
+
+# Fast password hashing for test user fixtures
+PASSWORD_HASHERS = [
+    'django.contrib.auth.hashers.MD5PasswordHasher',
+]
+
+# Keep DRF throttling pipeline active with high test ceilings (explicitly tightened in security tests)
+REST_FRAMEWORK = {
+    **REST_FRAMEWORK,
+    'DEFAULT_THROTTLE_RATES': {
+        'anon': '10000/min',
+        'user': '10000/min',
+        'auth_otp': '10000/min',
+        'auth_login': '10000/min',
+    },
+}
+
+# Explicit SQLite test database isolation (or PostgreSQL if DB_ENGINE=postgresql is set in CI)
+if 'postgresql' not in DB_ENGINE:
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': BASE_DIR / 'test_db.sqlite3',
+            'OPTIONS': {'timeout': 30},
+        }
+    }

@@ -2,12 +2,35 @@
 Standardized JSON error envelope for Django REST Framework.
 """
 from datetime import datetime, timezone
+from django.core.exceptions import ObjectDoesNotExist, ValidationError as DjangoValidationError
+from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.views import exception_handler
 from rest_framework.response import Response
 from rest_framework import status
 
 
 def custom_exception_handler(exc, context):
+    if isinstance(exc, DjangoValidationError):
+        detail = exc.message_dict if hasattr(exc, 'message_dict') else exc.messages
+        exc = DRFValidationError(detail)
+    elif isinstance(exc, ObjectDoesNotExist):
+        response = Response(
+            {
+                "success": False,
+                "error": {
+                    "code": "NOT_FOUND",
+                    "message": str(exc) or "Requested resource was not found.",
+                    "details": None,
+                },
+                "meta": {
+                    "request_id": getattr(context.get('request'), 'correlation_id', None),
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                },
+            },
+            status=status.HTTP_404_NOT_FOUND,
+        )
+        return response
+
     # Call REST framework's default exception handler first to get standard response
     response = exception_handler(exc, context)
     request = context.get('request')
@@ -27,11 +50,15 @@ def custom_exception_handler(exc, context):
             code = "NOT_FOUND"
         elif response.status_code == status.HTTP_409_CONFLICT:
             code = "CONCURRENCY_CONFLICT"
+        elif response.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
+            code = "RATE_LIMITED"
 
         # Format details
         details = response.data
         message = "An error occurred during request processing."
-        if isinstance(details, dict):
+        if isinstance(details, list) and len(details) > 0:
+            message = str(details[0])
+        elif isinstance(details, dict):
             if 'detail' in details:
                 message = str(details['detail'])
             elif len(details) > 0:

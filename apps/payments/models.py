@@ -54,6 +54,20 @@ class Payment(TenantScopedModel):
     class Meta(TenantScopedModel.Meta):
         verbose_name = "Payment"
         verbose_name_plural = "Payments"
+        indexes = [
+            models.Index(fields=['property', 'status', 'created_at']),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=['property', 'idempotency_key'],
+                name='unique_payment_per_property_idempotency',
+                condition=models.Q(idempotency_key__gt=''),
+            ),
+            models.CheckConstraint(
+                condition=models.Q(amount__gt=0),
+                name='payment_amount_gt_zero',
+            ),
+        ]
 
     def __str__(self):
         return f"{self.transaction_id} - {self.amount} {self.currency} ({self.status})"
@@ -76,6 +90,12 @@ class PaymentRefund(TenantScopedModel):
     class Meta(TenantScopedModel.Meta):
         verbose_name = "Payment Refund"
         verbose_name_plural = "Payment Refunds"
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(amount__gt=0),
+                name='payment_refund_amount_gt_zero',
+            ),
+        ]
 
     def __str__(self):
         return f"Refund {self.refund_transaction_id} for {self.payment.transaction_id} - {self.amount}"

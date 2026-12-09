@@ -1,23 +1,17 @@
 """
 Guest serializers and viewsets.
 """
-from rest_framework import serializers, viewsets
-from common.permissions import IsPropertyStaffOrAdmin
+from rest_framework import viewsets
+from rest_framework.exceptions import PermissionDenied
+from common.permissions import HasResourcePermission, IsShareholderReadOnly
+from common.tenancy.access import resolve_effective_organization
 from .models import GuestProfile
-
-
-class GuestProfileSerializer(serializers.ModelSerializer):
-    organization_name = serializers.CharField(source='organization.name', read_only=True)
-
-    class Meta:
-        model = GuestProfile
-        fields = '__all__'
-        read_only_fields = ('id', 'created_at', 'updated_at')
+from .serializers import GuestProfileSerializer
 
 
 class GuestProfileViewSet(viewsets.ModelViewSet):
     serializer_class = GuestProfileSerializer
-    permission_classes = [IsPropertyStaffOrAdmin]
+    permission_classes = [HasResourcePermission('guests'), IsShareholderReadOnly]
     filterset_fields = ['vip_status', 'nationality']
     search_fields = ['first_name', 'last_name', 'email', 'phone_number', 'id_document_number']
 
@@ -25,7 +19,16 @@ class GuestProfileViewSet(viewsets.ModelViewSet):
         return GuestProfile.objects.for_user(self.request.user)
 
     def perform_create(self, serializer):
-        if self.request.user.is_superuser:
+        org = resolve_effective_organization(self.request.user)
+        if not org:
+            raise PermissionDenied("Active organization context is required.")
+        if self.request.user.is_superuser or getattr(self.request.user, 'role', '') == 'SUPER_ADMIN':
+            serializer.save(organization=serializer.validated_data.get('organization') or org)
+        else:
+            serializer.save(organization=org)
+
+    def perform_update(self, serializer):
+        if self.request.user.is_superuser or getattr(self.request.user, 'role', '') == 'SUPER_ADMIN':
             serializer.save()
         else:
-            serializer.save(organization=self.request.user.organization)
+            serializer.save(organization=serializer.instance.organization)

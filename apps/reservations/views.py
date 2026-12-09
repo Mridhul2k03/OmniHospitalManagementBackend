@@ -2,76 +2,43 @@
 Reservation serializers and viewsets.
 """
 import uuid
-from datetime import date
-from rest_framework import serializers, viewsets, status
+from django.shortcuts import get_object_or_404
+from rest_framework import viewsets, status
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
-from common.permissions import IsPropertyStaffOrAdmin, IsShareholderReadOnly
-from .models import Reservation, ReservationRoom
+from common.permissions import HasResourcePermission, IsGuestSelfOnly, IsShareholderReadOnly
+from common.tenancy.access import (
+    filter_queryset_by_property_scope,
+    resolve_effective_organization,
+    validate_tenant_and_property_access,
+)
+from .models import Reservation
+from .selectors import filter_today_arrivals, filter_today_departures, filter_in_house
+from .serializers import (
+    ModifyReservationRequestSerializer,
+    ReservationRoomSerializer,
+    ReservationSerializer,
+    CreateReservationRequestSerializer,
+)
 from .services import ReservationService
 from apps.guests.models import GuestProfile
 from apps.properties.models import Property
 from apps.rooms.models import RoomType
 
 
-class ReservationRoomSerializer(serializers.ModelSerializer):
-    room_type_name = serializers.CharField(source='room_type.name', read_only=True)
-    room_number = serializers.CharField(source='allocated_room.room_number', read_only=True)
-
-    class Meta:
-        model = ReservationRoom
-        fields = '__all__'
-
-
-class ReservationSerializer(serializers.ModelSerializer):
-    reservation_rooms = ReservationRoomSerializer(many=True, read_only=True)
-    guest_name = serializers.CharField(source='guest.full_name', read_only=True)
-    property_name = serializers.CharField(source='property.name', read_only=True)
-    total_nights = serializers.IntegerField(read_only=True)
-
-    class Meta:
-        model = Reservation
-        fields = '__all__'
-        read_only_fields = ('id', 'confirmation_code', 'total_amount', 'created_at', 'updated_at')
-
-
-class CreateReservationRequestSerializer(serializers.Serializer):
-    property_id = serializers.UUIDField(required=False)
-    propertyId = serializers.UUIDField(required=False)
-    guest = serializers.DictField(required=False)
-    guest_id = serializers.UUIDField(required=False)
-    guestId = serializers.UUIDField(required=False)
-    guest_first_name = serializers.CharField(required=False, allow_blank=True)
-    guest_last_name = serializers.CharField(required=False, allow_blank=True)
-    guest_email = serializers.EmailField(required=False, allow_blank=True)
-    guest_phone = serializers.CharField(required=False, allow_blank=True)
-    room_type_id = serializers.UUIDField(required=False)
-    roomTypeId = serializers.UUIDField(required=False)
-    room_id = serializers.UUIDField(required=False)
-    roomId = serializers.UUIDField(required=False)
-    check_in_date = serializers.DateField(required=False)
-    checkInDate = serializers.DateField(required=False)
-    check_out_date = serializers.DateField(required=False)
-    checkOutDate = serializers.DateField(required=False)
-    total_adults = serializers.IntegerField(default=1, min_value=1, required=False)
-    totalAdults = serializers.IntegerField(default=1, min_value=1, required=False)
-    total_children = serializers.IntegerField(default=0, min_value=0, required=False)
-    totalChildren = serializers.IntegerField(default=0, min_value=0, required=False)
-    source = serializers.CharField(default='DIRECT', required=False)
-    channel = serializers.CharField(required=False)
-    special_requests = serializers.CharField(required=False, allow_blank=True)
-    specialRequests = serializers.CharField(required=False, allow_blank=True)
-    idempotency_key = serializers.CharField(required=False, allow_blank=True)
-
-
 class ReservationViewSet(viewsets.ModelViewSet):
     serializer_class = ReservationSerializer
-    permission_classes = [IsPropertyStaffOrAdmin, IsShareholderReadOnly]
+    permission_classes = [HasResourcePermission('reservations'), IsShareholderReadOnly]
     filterset_fields = ['property', 'status', 'source', 'check_in_date', 'check_out_date']
     search_fields = ['confirmation_code', 'guest__first_name', 'guest__last_name', 'guest__email']
 
     def get_queryset(self):
-        return Reservation.objects.for_user(self.request.user)
+        return (
+            Reservation.objects.for_user(self.request.user)
+            .select_related('guest', 'property')
+            .prefetch_related('reservation_rooms__room_type', 'reservation_rooms__allocated_room')
+        )
 
     def create(self, request, *args, **kwargs):
         serializer = CreateReservationRequestSerializer(data=request.data)
@@ -93,37 +60,56 @@ class ReservationViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        # Resolve Room & RoomType
+        org = resolve_effective_organization(request.user)
+        if not org:
+            return Response(
+                {'success': False, 'error': {'code': 'NO_ORGANIZATION', 'message': 'Active organization context is required.'}},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        # Resolve Room & RoomType within authorized org + property scope
         specific_room_id = data.get('room_id') or data.get('roomId')
         allocated_room = None
         if specific_room_id:
             from apps.rooms.models import Room
-            allocated_room = Room.objects.filter(id=specific_room_id).first()
+            allocated_room = get_object_or_404(
+                filter_queryset_by_property_scope(Room.objects.select_related('property'), request.user),
+                id=specific_room_id,
+            )
 
         property_id = data.get('property_id') or data.get('propertyId')
         property_obj = None
         if property_id:
-            property_obj = Property.objects.filter(id=property_id).first()
+            property_obj = get_object_or_404(
+                filter_queryset_by_property_scope(
+                    Property.objects.for_user(request.user), request.user, property_field='self'
+                ),
+                id=property_id,
+            )
+            if allocated_room and allocated_room.property_id != property_obj.id:
+                raise PermissionDenied("Allocated room does not belong to the selected property.")
         if not property_obj and allocated_room:
             property_obj = allocated_room.property
-        if not property_obj and hasattr(request.user, 'organization') and request.user.organization:
-            property_obj = Property.objects.filter(organization=request.user.organization).first()
         if not property_obj:
-            property_obj = Property.objects.first()
+            property_obj = filter_queryset_by_property_scope(
+                Property.objects.for_user(request.user), request.user, property_field='self'
+            ).first()
 
         if not property_obj:
-            return Response({'success': False, 'error': {'code': 'NO_PROPERTY', 'message': 'No property configured in system.'}}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'success': False, 'error': {'code': 'NO_PROPERTY', 'message': 'No authorized property available.'}}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Resolve or Create GuestProfile
+        validate_tenant_and_property_access(request.user, property_obj, label='Property')
+
+        # Resolve or Create GuestProfile strictly within the same organization
         guest_id = data.get('guest_id') or data.get('guestId')
         guest = None
         if guest_id:
-            guest = GuestProfile.objects.filter(id=guest_id).first()
+            guest = get_object_or_404(GuestProfile.objects.filter(organization=org), id=guest_id)
         if not guest:
-            guest = GuestProfile.objects.filter(email=email).first()
+            guest = GuestProfile.objects.filter(organization=org, email=email).first()
             if not guest:
                 guest = GuestProfile.objects.create(
-                    organization=property_obj.organization,
+                    organization=org,
                     first_name=first_name,
                     last_name=last_name,
                     email=email,
@@ -136,17 +122,23 @@ class ReservationViewSet(viewsets.ModelViewSet):
         room_type_id = data.get('room_type_id') or data.get('roomTypeId')
         if not room_type_id and allocated_room:
             room_type_id = allocated_room.room_type_id
-        if not room_type_id:
+        if room_type_id:
+            rt = get_object_or_404(
+                RoomType.objects.select_related('property'),
+                id=room_type_id,
+                property=property_obj,
+            )
+            room_type_id = rt.id
+        else:
             rt = RoomType.objects.filter(property=property_obj).first()
-            if not rt:
-                rt = RoomType.objects.first()
             room_type_id = rt.id if rt else None
 
         if not room_type_id:
-            return Response({'success': False, 'error': {'code': 'NO_ROOM_TYPE', 'message': 'No room category available.'}}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'success': False, 'error': {'code': 'NO_ROOM_TYPE', 'message': 'No room category available for this property.'}}, status=status.HTTP_400_BAD_REQUEST)
 
-        organization = request.user.organization if (hasattr(request.user, 'organization') and request.user.organization) else property_obj.organization
+        organization = org
         source = (data.get('channel') or data.get('source') or 'DIRECT').upper()
+        room_count = data.get('quantity') or data.get('room_count') or 1
 
         reservation = ReservationService.create_reservation(
             organization=organization,
@@ -159,29 +151,62 @@ class ReservationViewSet(viewsets.ModelViewSet):
             total_children=data.get('total_children') or data.get('totalChildren') or 0,
             source=source,
             special_requests=data.get('special_requests') or data.get('specialRequests') or '',
-            idempotency_key=data.get('idempotency_key')
+            idempotency_key=data.get('idempotency_key'),
+            allocated_room=allocated_room,
+            room_count=room_count,
         )
 
-        if allocated_room:
-            res_room = reservation.reservation_rooms.first()
-            if res_room:
-                res_room.allocated_room = allocated_room
-                res_room.save(update_fields=['allocated_room'])
-            if (data.get('auto_check_in') or data.get('autoCheckIn')):
-                from apps.frontoffice.services import FrontOfficeService
-                FrontOfficeService.check_in(
-                    reservation=reservation,
-                    room=allocated_room,
-                    checked_in_by=request.user if request.user.is_authenticated else None,
-                    is_id_verified=True,
-                    key_cards_issued=1
-                )
+        if allocated_room and (data.get('auto_check_in') or data.get('autoCheckIn')):
+            from apps.frontoffice.services import FrontOfficeService
+            FrontOfficeService.check_in(
+                reservation=reservation,
+                room=allocated_room,
+                checked_in_by=request.user if request.user.is_authenticated else None,
+                is_id_verified=True,
+                key_cards_issued=1
+            )
 
         res_serializer = self.get_serializer(reservation)
         return Response({
             'success': True,
             'reservation': res_serializer.data
         }, status=status.HTTP_201_CREATED)
+
+    def update(self, request, *args, **kwargs):
+        return self._handle_modify(request, partial=kwargs.get('partial', False))
+
+    def partial_update(self, request, *args, **kwargs):
+        return self._handle_modify(request, partial=True)
+
+    @action(detail=True, methods=['post', 'patch'], url_path='modify')
+    def modify(self, request, pk=None):
+        return self._handle_modify(request, partial=True)
+
+    def _handle_modify(self, request, partial=True):
+        reservation = self.get_object()
+        if request.data.get('status') == 'CANCELLED':
+            ReservationService.cancel_reservation(reservation)
+            return Response({'success': True, 'reservation': self.get_serializer(reservation).data})
+
+        req_ser = ModifyReservationRequestSerializer(data=request.data, partial=partial)
+        req_ser.is_valid(raise_exception=True)
+        d = req_ser.validated_data
+        updated = ReservationService.modify_reservation(
+            reservation=reservation,
+            check_in_date=d.get('check_in_date'),
+            check_out_date=d.get('check_out_date'),
+            room_type_id=d.get('room_type_id'),
+            total_adults=d.get('total_adults'),
+            total_children=d.get('total_children'),
+            special_requests=d.get('special_requests'),
+        )
+        return Response({'success': True, 'reservation': self.get_serializer(updated).data})
+
+    def perform_destroy(self, instance):
+        if instance.status not in ('CANCELLED', 'NO_SHOW', 'CHECKED_OUT'):
+            ReservationService.cancel_reservation(instance)
+        else:
+            instance.soft_delete()
 
     @action(detail=True, methods=['post'])
     def cancel(self, request, pk=None):
@@ -193,6 +218,21 @@ class ReservationViewSet(viewsets.ModelViewSet):
             'message': f"Reservation {reservation.confirmation_code} cancelled successfully. Reason: {reason}",
             'status': reservation.status
         })
+
+    @action(detail=False, methods=['get'], url_path='my', permission_classes=[IsGuestSelfOnly])
+    def my_reservations(self, request):
+        """Self-scoped reservation lookup for authenticated GUEST (or staff) users."""
+        org = resolve_effective_organization(request.user)
+        if not org:
+            return Response({'success': True, 'data': []})
+        qs = (
+            Reservation.objects.filter(organization=org, guest__email__iexact=request.user.email)
+            .select_related('guest', 'property')
+            .prefetch_related('reservation_rooms__room_type', 'reservation_rooms__allocated_room')
+            .order_by('-check_in_date')
+        )
+        serializer = self.get_serializer(qs, many=True)
+        return Response({'success': True, 'data': serializer.data})
 
     def get_object(self):
         lookup_url_kwarg = self.lookup_url_kwarg or self.lookup_field
@@ -213,11 +253,7 @@ class ReservationViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['get'], url_path='today-arrivals')
     def today_arrivals(self, request):
         """Optimized query for arrivals expected on the current operational date."""
-        today = date.today()
-        qs = self.get_queryset().filter(
-            check_in_date=today,
-            status__in=['CONFIRMED', 'PENDING']
-        ).select_related('guest', 'property')
+        qs = filter_today_arrivals(self.get_queryset())
         page = self.paginate_queryset(qs)
         if page is not None:
             serializer = self.get_serializer(page, many=True)
@@ -228,11 +264,7 @@ class ReservationViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['get'], url_path='today-departures')
     def today_departures(self, request):
         """Departures scheduled for today."""
-        today = date.today()
-        qs = self.get_queryset().filter(
-            check_out_date=today,
-            status='IN_HOUSE'
-        ).select_related('guest', 'property')
+        qs = filter_today_departures(self.get_queryset())
         page = self.paginate_queryset(qs)
         if page is not None:
             serializer = self.get_serializer(page, many=True)
@@ -243,7 +275,7 @@ class ReservationViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['get'], url_path='in-house')
     def in_house(self, request):
         """In-house guests manifest."""
-        qs = self.get_queryset().filter(status='IN_HOUSE').select_related('guest', 'property')
+        qs = filter_in_house(self.get_queryset())
         page = self.paginate_queryset(qs)
         if page is not None:
             serializer = self.get_serializer(page, many=True)
@@ -262,11 +294,20 @@ class ReservationViewSet(viewsets.ModelViewSet):
             if res_room and res_room.allocated_room:
                 room = res_room.allocated_room
             else:
-                room = Room.objects.filter(property=reservation.property, status='AVAILABLE').first()
+                room = Room.objects.filter(
+                    property=reservation.property,
+                    is_active=True,
+                    status='AVAILABLE',
+                ).first()
                 if not room:
-                    room = Room.objects.filter(property=reservation.property).first()
+                    from rest_framework.exceptions import ValidationError as DRFValidationError
+                    raise DRFValidationError("No clean available room ready for check-in.")
         else:
-            room = Room.objects.get(id=room_id)
+            room = get_object_or_404(
+                filter_queryset_by_property_scope(Room.objects.select_related('property'), request.user),
+                id=room_id,
+                property=reservation.property,
+            )
 
         stay_log = FrontOfficeService.check_in(
             reservation=reservation,
@@ -310,7 +351,7 @@ class ReservationViewSet(viewsets.ModelViewSet):
         code = request.data.get('confirmationCode') or request.data.get('confirmation_code') or request.data.get('reservation_code')
         if not code:
             return Response({'success': False, 'error': {'code': 'MISSING_CODE', 'message': 'confirmationCode is required'}}, status=status.HTTP_400_BAD_REQUEST)
-        reservation = Reservation.objects.filter(confirmation_code__iexact=code).first()
+        reservation = self.get_queryset().filter(confirmation_code__iexact=code).first()
         if not reservation:
             return Response({'success': False, 'error': {'code': 'NOT_FOUND', 'message': f'Reservation {code} not found'}}, status=status.HTTP_404_NOT_FOUND)
         return self._perform_digital_checkin(request, reservation)

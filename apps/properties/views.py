@@ -1,62 +1,51 @@
 import uuid
 from django.utils.text import slugify
-from rest_framework import serializers, viewsets
+from rest_framework import viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
-from common.permissions import IsPropertyStaffOrAdmin
+from common.permissions import HasResourcePermission, IsShareholderReadOnly
+from common.tenancy.access import (
+    filter_queryset_by_property_scope,
+    resolve_effective_organization,
+    validate_tenant_and_property_access,
+)
 from .models import Property, Building, Floor
-
-
-class FloorSerializer(serializers.ModelSerializer):
-    building = serializers.PrimaryKeyRelatedField(queryset=Building.objects.all(), required=False, allow_null=True)
-    building_name = serializers.CharField(source='building.name', read_only=True)
-    property_id = serializers.UUIDField(source='building.property.id', read_only=True)
-    property_name = serializers.CharField(source='building.property.name', read_only=True)
-
-    class Meta:
-        model = Floor
-        fields = '__all__'
-        read_only_fields = ('id',)
-        validators = []
-
-
-class BuildingSerializer(serializers.ModelSerializer):
-    property = serializers.PrimaryKeyRelatedField(queryset=Property.objects.all(), required=False, allow_null=True)
-    property_name = serializers.CharField(source='property.name', read_only=True)
-    code = serializers.SlugField(required=False)
-    floors = FloorSerializer(many=True, read_only=True)
-
-    class Meta:
-        model = Building
-        fields = '__all__'
-        read_only_fields = ('id',)
-        validators = []
-
-
-class PropertySerializer(serializers.ModelSerializer):
-    organization_name = serializers.CharField(source='organization.name', read_only=True)
-    buildings = BuildingSerializer(many=True, read_only=True)
-
-    class Meta:
-        model = Property
-        fields = '__all__'
-        read_only_fields = ('id', 'created_at', 'updated_at')
+from .serializers import FloorSerializer, BuildingSerializer, PropertySerializer
 
 
 class PropertyViewSet(viewsets.ModelViewSet):
     serializer_class = PropertySerializer
-    permission_classes = [IsPropertyStaffOrAdmin]
+    permission_classes = [HasResourcePermission('properties'), IsShareholderReadOnly]
     filterset_fields = ['property_type', 'city', 'state', 'country', 'is_active']
     search_fields = ['name', 'code', 'city', 'contact_email']
 
     def get_queryset(self):
-        return Property.objects.for_user(self.request.user)
+        return filter_queryset_by_property_scope(
+            Property.objects.for_user(self.request.user),
+            self.request.user,
+            property_field='self',
+        )
 
     def perform_create(self, serializer):
-        if self.request.user.is_superuser:
+        from apps.organizations.services import SubscriptionEntitlementService
+
+        org = resolve_effective_organization(self.request.user)
+        if not org:
+            raise PermissionDenied("Active organization context is required.")
+        if self.request.user.is_superuser or getattr(self.request.user, 'role', '') == 'SUPER_ADMIN':
+            target_org = serializer.validated_data.get('organization') or org
+            SubscriptionEntitlementService.assert_can_create_property(target_org)
+            serializer.save(organization=target_org)
+        else:
+            SubscriptionEntitlementService.assert_can_create_property(org)
+            serializer.save(organization=org)
+
+    def perform_update(self, serializer):
+        if self.request.user.is_superuser or getattr(self.request.user, 'role', '') == 'SUPER_ADMIN':
             serializer.save()
         else:
-            serializer.save(organization=self.request.user.organization)
+            serializer.save(organization=serializer.instance.organization)
 
     @action(detail=True, methods=['get'])
     def buildings(self, request, pk=None):
@@ -77,9 +66,9 @@ class PropertyViewSet(viewsets.ModelViewSet):
                 'stateTaxRate': float(getattr(property_obj, 'state_tax_rate', 8.875)),
                 'cityUnitFee': float(getattr(property_obj, 'city_unit_fee', 1.50)),
                 'baseCurrency': getattr(property_obj, 'currency', 'USD'),
-                'phone': getattr(property_obj, 'contact_phone', '+1 (212) 555-0199'),
-                'email': getattr(property_obj, 'contact_email', 'management@grandhorizon.com'),
-                'address': getattr(property_obj, 'address', '742 Evergreen Promenade, New York, NY 10001'),
+                'phone': getattr(property_obj, 'contact_phone', '') or '',
+                'email': getattr(property_obj, 'contact_email', '') or '',
+                'address': getattr(property_obj, 'address', '') or '',
             })
 
         data = request.data
@@ -118,25 +107,30 @@ class PropertyViewSet(viewsets.ModelViewSet):
 
 class BuildingViewSet(viewsets.ModelViewSet):
     serializer_class = BuildingSerializer
-    permission_classes = [IsPropertyStaffOrAdmin]
+    permission_classes = [HasResourcePermission('properties'), IsShareholderReadOnly]
     filterset_fields = ['property']
 
     def get_queryset(self):
         user = self.request.user
         if getattr(self, 'swagger_fake_view', False) or not user.is_authenticated:
             return Building.objects.none()
-        if user.is_superuser:
-            return Building.objects.all()
-        return Building.objects.filter(property__organization=user.organization)
+        return filter_queryset_by_property_scope(
+            Building.objects.select_related('property'),
+            user,
+            property_field='property',
+        )
 
     def perform_create(self, serializer):
         user = self.request.user
         property_obj = serializer.validated_data.get('property')
-        if not property_obj:
-            if hasattr(user, 'organization') and user.organization:
-                property_obj = Property.objects.filter(organization=user.organization).first()
+        if property_obj is not None:
+            validate_tenant_and_property_access(user, property_obj, label='Property')
+        else:
+            property_obj = filter_queryset_by_property_scope(
+                Property.objects.for_user(user), user, property_field='self'
+            ).first()
             if not property_obj:
-                property_obj = Property.objects.first()
+                raise PermissionDenied("An authorized property is required to create a building.")
 
         name = serializer.validated_data.get('name', 'Main Wing')
         code = serializer.validated_data.get('code')
@@ -155,36 +149,39 @@ class BuildingViewSet(viewsets.ModelViewSet):
 
 class FloorViewSet(viewsets.ModelViewSet):
     serializer_class = FloorSerializer
-    permission_classes = [IsPropertyStaffOrAdmin]
+    permission_classes = [HasResourcePermission('properties'), IsShareholderReadOnly]
     filterset_fields = ['building']
 
     def get_queryset(self):
         user = self.request.user
         if getattr(self, 'swagger_fake_view', False) or not user.is_authenticated:
             return Floor.objects.none()
-        if user.is_superuser:
-            return Floor.objects.all()
-        return Floor.objects.filter(building__property__organization=user.organization)
+        return filter_queryset_by_property_scope(
+            Floor.objects.select_related('building', 'building__property'),
+            user,
+            property_field='building__property',
+        )
 
     def perform_create(self, serializer):
         user = self.request.user
         building = serializer.validated_data.get('building')
-        if not building:
-            property_obj = None
-            if hasattr(user, 'organization') and user.organization:
-                property_obj = Property.objects.filter(organization=user.organization).first()
-            if not property_obj:
-                property_obj = Property.objects.first()
-
-            if property_obj:
-                building = Building.objects.filter(property=property_obj).first()
-                if not building:
-                    building = Building.objects.create(
-                        property=property_obj,
-                        name=f"{property_obj.name} Main Tower",
-                        code=f"MAIN-{str(uuid.uuid4())[:6]}"
-                    )
-            serializer.save(building=building)
+        if building is not None:
+            validate_tenant_and_property_access(user, building, label='Building')
+            serializer.save()
             return
-        serializer.save()
+
+        property_obj = filter_queryset_by_property_scope(
+            Property.objects.for_user(user), user, property_field='self'
+        ).first()
+        if not property_obj:
+            raise PermissionDenied("An authorized property is required to create a floor.")
+
+        building = Building.objects.filter(property=property_obj).first()
+        if not building:
+            building = Building.objects.create(
+                property=property_obj,
+                name=f"{property_obj.name} Main Tower",
+                code=f"MAIN-{str(uuid.uuid4())[:6]}"
+            )
+        serializer.save(building=building)
 

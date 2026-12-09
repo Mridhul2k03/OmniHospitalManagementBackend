@@ -1,53 +1,33 @@
 """
 Front office serializers and viewsets.
 """
-from rest_framework import serializers, viewsets, status
+from django.shortcuts import get_object_or_404
+from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
-from common.permissions import IsPropertyStaffOrAdmin, IsShareholderReadOnly
+from common.permissions import HasResourcePermission, IsShareholderReadOnly
+from common.tenancy.access import filter_queryset_by_property_scope
 from .models import StayLog
+from .serializers import (
+    StayLogSerializer,
+    CheckInRequestSerializer,
+    CheckOutRequestSerializer,
+    RoomTransferRequestSerializer,
+)
 from .services import FrontOfficeService
 from apps.reservations.models import Reservation
 from apps.rooms.models import Room
 
 
-class StayLogSerializer(serializers.ModelSerializer):
-    guest_name = serializers.CharField(source='guest.full_name', read_only=True)
-    room_number = serializers.CharField(source='room.room_number', read_only=True)
-    confirmation_code = serializers.CharField(source='reservation.confirmation_code', read_only=True)
-
-    class Meta:
-        model = StayLog
-        fields = '__all__'
-        read_only_fields = ('id', 'check_in_time', 'check_out_time', 'created_at', 'updated_at')
-
-
-class CheckInRequestSerializer(serializers.Serializer):
-    reservation_id = serializers.UUIDField()
-    room_id = serializers.UUIDField()
-    is_id_verified = serializers.BooleanField(default=True)
-    signature_url = serializers.URLField(required=False, allow_blank=True)
-    key_cards_issued = serializers.IntegerField(default=1, min_value=1)
-
-
-class CheckOutRequestSerializer(serializers.Serializer):
-    reservation_id = serializers.UUIDField()
-
-
-class RoomTransferRequestSerializer(serializers.Serializer):
-    reservation_id = serializers.UUIDField()
-    new_room_id = serializers.UUIDField()
-
-
 class FrontOfficeViewSet(viewsets.GenericViewSet):
-    permission_classes = [IsPropertyStaffOrAdmin, IsShareholderReadOnly]
+    permission_classes = [HasResourcePermission('frontoffice'), IsShareholderReadOnly]
     serializer_class = StayLogSerializer
 
     def get_queryset(self):
         user = self.request.user
         if getattr(self, 'swagger_fake_view', False) or not user.is_authenticated:
             return StayLog.objects.none()
-        return StayLog.objects.for_user(user)
+        return StayLog.objects.for_user(user).select_related('property', 'reservation', 'guest', 'room')
 
     @action(detail=False, methods=['post'], url_path='check-in')
     def check_in(self, request):
@@ -55,8 +35,14 @@ class FrontOfficeViewSet(viewsets.GenericViewSet):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        reservation = Reservation.objects.get(id=data['reservation_id'])
-        room = Room.objects.get(id=data['room_id'])
+        reservation = get_object_or_404(
+            Reservation.objects.for_user(request.user),
+            id=data['reservation_id'],
+        )
+        room = get_object_or_404(
+            filter_queryset_by_property_scope(Room.objects.select_related('property'), request.user),
+            id=data['room_id'],
+        )
 
         stay_log = FrontOfficeService.check_in(
             reservation=reservation,
@@ -80,7 +66,10 @@ class FrontOfficeViewSet(viewsets.GenericViewSet):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        reservation = Reservation.objects.get(id=data['reservation_id'])
+        reservation = get_object_or_404(
+            Reservation.objects.for_user(request.user),
+            id=data['reservation_id'],
+        )
 
         stay_log = FrontOfficeService.check_out(
             reservation=reservation,
@@ -100,8 +89,14 @@ class FrontOfficeViewSet(viewsets.GenericViewSet):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        reservation = Reservation.objects.get(id=data['reservation_id'])
-        new_room = Room.objects.get(id=data['new_room_id'])
+        reservation = get_object_or_404(
+            Reservation.objects.for_user(request.user),
+            id=data['reservation_id'],
+        )
+        new_room = get_object_or_404(
+            filter_queryset_by_property_scope(Room.objects.select_related('property'), request.user),
+            id=data['new_room_id'],
+        )
 
         stay_log = FrontOfficeService.transfer_room(
             reservation=reservation,
@@ -117,7 +112,7 @@ class FrontOfficeViewSet(viewsets.GenericViewSet):
 
 class StayLogViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = StayLogSerializer
-    permission_classes = [IsPropertyStaffOrAdmin, IsShareholderReadOnly]
+    permission_classes = [HasResourcePermission('frontoffice'), IsShareholderReadOnly]
     filterset_fields = ['property', 'room', 'is_id_verified']
     search_fields = ['reservation__confirmation_code', 'guest__first_name', 'guest__last_name']
 
@@ -125,4 +120,4 @@ class StayLogViewSet(viewsets.ReadOnlyModelViewSet):
         user = self.request.user
         if getattr(self, 'swagger_fake_view', False) or not user.is_authenticated:
             return StayLog.objects.none()
-        return StayLog.objects.for_user(user)
+        return StayLog.objects.for_user(user).select_related('property', 'reservation', 'guest', 'room')

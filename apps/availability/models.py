@@ -21,6 +21,14 @@ class RoomAvailability(models.Model):
         indexes = [
             models.Index(fields=['property', 'room_type', 'date']),
         ]
+        constraints = [
+            models.CheckConstraint(condition=models.Q(available_rooms__gte=0), name='avail_nonneg_available'),
+            models.CheckConstraint(condition=models.Q(locked_rooms__gte=0), name='avail_nonneg_locked'),
+            models.CheckConstraint(
+                condition=models.Q(available_rooms__lte=models.F('total_rooms')),
+                name='avail_not_exceeding_total',
+            ),
+        ]
 
     def __str__(self):
         return f"{self.property.code} - {self.room_type.code} [{self.date}]: {self.available_rooms}/{self.total_rooms} Free"

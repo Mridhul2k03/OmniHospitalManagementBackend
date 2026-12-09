@@ -5,6 +5,7 @@ import uuid
 import builtins
 from decimal import Decimal
 from django.db import models
+from common.finance import quantize_money
 from common.tenancy.models import TenantScopedModel
 
 
@@ -30,6 +31,9 @@ class Folio(TenantScopedModel):
     class Meta(TenantScopedModel.Meta):
         verbose_name = "Folio"
         verbose_name_plural = "Folios"
+        indexes = [
+            models.Index(fields=['property', 'status']),
+        ]
 
     def __str__(self):
         return f"{self.folio_number} - {self.guest.full_name} (Balance: {self.balance} {self.currency})"
@@ -57,9 +61,9 @@ class Folio(TenantScopedModel):
 
         payments_sum = max(Decimal('0.00'), gross_payments_sum - refunds_sum)
 
-        self.total_charges = charges_sum
-        self.total_payments = payments_sum
-        self.balance = charges_sum - payments_sum
+        self.total_charges = quantize_money(charges_sum, self.currency)
+        self.total_payments = quantize_money(payments_sum, self.currency)
+        self.balance = quantize_money(self.total_charges - self.total_payments, self.currency)
         if self.balance <= 0 and self.status == 'OPEN' and self.total_payments > 0:
             self.status = 'SETTLED'
         elif self.balance > 0 and self.status == 'SETTLED':
@@ -74,11 +78,15 @@ class ChargeEvent(TenantScopedModel):
         ('POS_RESTAURANT', 'Restaurant / Bar POS'),
         ('ROOM_SERVICE', 'Room Service'),
         ('SPA', 'Spa Treatment'),
+        ('TRANSPORT', 'Transport & Chauffeur'),
         ('ACTIVITIES', 'Activities / Tours'),
         ('LAUNDRY', 'Laundry Service'),
         ('MINIBAR', 'Minibar Consumption'),
         ('BANQUET', 'Banquet / Event'),
         ('DAMAGE', 'Damage Penalty'),
+        ('TAX', 'Tax Assessment'),
+        ('DISCOUNT', 'Discount / Allowance'),
+        ('ADJUSTMENT', 'Ledger Adjustment'),
         ('OTHER', 'Other Amenity'),
     ]
 
@@ -107,6 +115,13 @@ class ChargeEvent(TenantScopedModel):
     
     status = models.CharField(max_length=32, choices=STATUS_CHOICES, default='POSTED', db_index=True)
     posted_by = models.ForeignKey('accounts.User', on_delete=models.SET_NULL, null=True, blank=True)
+    reference_event = models.ForeignKey(
+        'self',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='adjustments',
+    )
 
     class Meta(TenantScopedModel.Meta):
         verbose_name = "Charge Event"
@@ -134,6 +149,11 @@ class Invoice(TenantScopedModel):
     class Meta(TenantScopedModel.Meta):
         verbose_name = "Invoice"
         verbose_name_plural = "Invoices"
+        constraints = [
+            models.CheckConstraint(condition=models.Q(subtotal__gte=0), name='invoice_nonneg_subtotal'),
+            models.CheckConstraint(condition=models.Q(tax__gte=0), name='invoice_nonneg_tax'),
+            models.CheckConstraint(condition=models.Q(total__gte=0), name='invoice_nonneg_total'),
+        ]
 
     def __str__(self):
         return f"{self.invoice_number} - Total: {self.total}"

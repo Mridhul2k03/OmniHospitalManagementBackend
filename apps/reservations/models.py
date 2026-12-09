@@ -62,6 +62,10 @@ class Reservation(TenantScopedModel):
                 name='unique_reservation_per_property_idempotency',
                 condition=models.Q(idempotency_key__gt='')  # Only enforce when key is provided
             ),
+            models.CheckConstraint(
+                condition=models.Q(check_out_date__gt=models.F('check_in_date')),
+                name='reservation_checkout_after_checkin',
+            ),
         ]
 
     def __str__(self):
@@ -73,21 +77,14 @@ class Reservation(TenantScopedModel):
 
     def clean(self):
         from django.core.exceptions import ValidationError
-        # Validate state transitions only on updates (not on creation)
-        # Check if this is an existing object in the database
+        from common.pms_states import validate_reservation_transition
+
+        if self.check_out_date <= self.check_in_date:
+            raise ValidationError("Check-out date must be after check-in date.")
+
         if self.pk and Reservation.objects.filter(pk=self.pk).exists():
             original = Reservation.objects.get(pk=self.pk)
-            # Prevent invalid state transitions
-            invalid_transitions = {
-                'CHECKED_OUT': ['PENDING', 'CONFIRMED', 'CHECKED_IN', 'IN_HOUSE'],
-                'CANCELLED': ['CHECKED_OUT', 'IN_HOUSE'],
-                'NO_SHOW': ['CHECKED_IN', 'IN_HOUSE', 'CHECKED_OUT'],
-            }
-            if original.status in invalid_transitions and self.status in invalid_transitions[original.status]:
-                raise ValidationError(f"Cannot transition from {original.status} to {self.status}")
-        # On creation, just ensure date ordering
-        elif self.check_out_date <= self.check_in_date:
-            raise ValidationError("Check-out date must be after check-in date.")
+            validate_reservation_transition(original.status, self.status)
 
     def save(self, *args, **kwargs):
         self.clean()

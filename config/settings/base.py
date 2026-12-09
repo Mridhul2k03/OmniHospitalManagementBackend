@@ -5,6 +5,7 @@ import os
 from datetime import timedelta
 from pathlib import Path
 from dotenv import load_dotenv
+from .env import get_env_bool, get_env_int, get_env_list, get_env_str
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -13,11 +14,9 @@ BASE_DIR = Path(__file__).resolve().parent.parent.parent
 load_dotenv(BASE_DIR / '.env')
 
 # Security settings
-SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY', 'django-insecure-dev-key-change-in-production')
-DEBUG = os.environ.get('DJANGO_DEBUG', 'False').lower() in ('true', '1', 'yes')
-
-allowed_hosts_env = os.environ.get('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1')
-ALLOWED_HOSTS = [host.strip() for host in allowed_hosts_env.split(',') if host.strip()]
+SECRET_KEY = get_env_str('DJANGO_SECRET_KEY', 'django-insecure-dev-key-change-in-production')
+DEBUG = get_env_bool('DJANGO_DEBUG', False)
+ALLOWED_HOSTS = get_env_list('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1')
 
 # Application definition
 INSTALLED_APPS = [
@@ -36,6 +35,7 @@ INSTALLED_APPS = [
     # Third party packages
     'rest_framework',
     'rest_framework_simplejwt',
+    'rest_framework_simplejwt.token_blacklist',
     'corsheaders',
     'django_filters',
     'drf_spectacular',
@@ -93,19 +93,19 @@ WSGI_APPLICATION = 'config.wsgi.application'
 ASGI_APPLICATION = 'config.asgi.application'
 
 # Database configuration
-DB_ENGINE = os.environ.get('DB_ENGINE', 'django.db.backends.sqlite3')
-DB_NAME = os.environ.get('DB_NAME', 'db.sqlite3')
+DB_ENGINE = get_env_str('DB_ENGINE', 'django.db.backends.sqlite3')
+DB_NAME = get_env_str('DB_NAME', 'db.sqlite3')
 
 if 'postgresql' in DB_ENGINE:
     DATABASES = {
         'default': {
             'ENGINE': DB_ENGINE,
             'NAME': DB_NAME,
-            'USER': os.environ.get('DB_USER', 'postgres'),
-            'PASSWORD': os.environ.get('DB_PASSWORD', ''),
-            'HOST': os.environ.get('DB_HOST', 'localhost'),
-            'PORT': os.environ.get('DB_PORT', '5432'),
-            'CONN_MAX_AGE': 600,
+            'USER': get_env_str('DB_USER', 'postgres'),
+            'PASSWORD': get_env_str('DB_PASSWORD', ''),
+            'HOST': get_env_str('DB_HOST', 'localhost'),
+            'PORT': get_env_str('DB_PORT', '5432'),
+            'CONN_MAX_AGE': get_env_int('DB_CONN_MAX_AGE', 600, min_value=0),
         }
     }
 else:
@@ -164,15 +164,29 @@ REST_FRAMEWORK = {
     'DEFAULT_PAGINATION_CLASS': 'common.pagination.StandardResultsSetPagination',
     'PAGE_SIZE': 20,
     'EXCEPTION_HANDLER': 'common.exceptions.handler.custom_exception_handler',
-    'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
+    'DEFAULT_SCHEMA_CLASS': 'common.openapi.HMOSAutoSchema',
+    'DEFAULT_THROTTLE_CLASSES': (
+        'rest_framework.throttling.AnonRateThrottle',
+        'rest_framework.throttling.UserRateThrottle',
+        'rest_framework.throttling.ScopedRateThrottle',
+    ),
+    'DEFAULT_THROTTLE_RATES': {
+        'anon': get_env_str('THROTTLE_RATE_ANON', '120/min'),
+        'user': get_env_str('THROTTLE_RATE_USER', '600/min'),
+        'auth_otp': get_env_str('THROTTLE_RATE_OTP', '10/min'),
+        'auth_login': get_env_str('THROTTLE_RATE_LOGIN', '20/min'),
+    },
+    'DATETIME_FORMAT': 'iso-8601',
+    'DATE_FORMAT': 'iso-8601',
 }
 
 # SimpleJWT configuration
 SIMPLE_JWT = {
-    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=int(os.environ.get('JWT_ACCESS_TOKEN_LIFETIME_MINUTES', 60))),
-    'REFRESH_TOKEN_LIFETIME': timedelta(days=int(os.environ.get('JWT_REFRESH_TOKEN_LIFETIME_DAYS', 7))),
+    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=get_env_int('JWT_ACCESS_TOKEN_LIFETIME_MINUTES', 60, min_value=1)),
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=get_env_int('JWT_REFRESH_TOKEN_LIFETIME_DAYS', 7, min_value=1)),
     'ROTATE_REFRESH_TOKENS': True,
-    'BLACKLIST_AFTER_ROTATION': False,
+    'BLACKLIST_AFTER_ROTATION': True,
+    'UPDATE_LAST_LOGIN': True,
     'ALGORITHM': 'HS256',
     'SIGNING_KEY': SECRET_KEY,
     'AUTH_HEADER_TYPES': ('Bearer',),
@@ -183,19 +197,46 @@ SIMPLE_JWT = {
 # OpenAPI / Swagger via drf-spectacular
 SPECTACULAR_SETTINGS = {
     'TITLE': 'Hospitality Management Operating System (HMOS) API',
-    'DESCRIPTION': 'Enterprise PMS, Front Office, Corporate Governance, F&B/KOT, and Operations REST API',
+    'DESCRIPTION': (
+        'Enterprise multi-tenant hospitality management SaaS REST API covering authentication, '
+        'PMS, billing & folios, F&B POS, KDS, housekeeping, maintenance, transport, security, '
+        'inventory, spa, banquets, corporate governance, shareholder portal, dynamic pricing, and loyalty.'
+    ),
     'VERSION': '1.0.0',
+    'SCHEMA_PATH_PREFIX': r'/api/v1',
     'SERVE_INCLUDE_SCHEMA': False,
     'COMPONENT_SPLIT_REQUEST': True,
+    'SWAGGER_UI_SETTINGS': {
+        'deepLinking': True,
+        'persistAuthorization': True,
+        'displayOperationId': True,
+    },
 }
 
-# CORS configuration
-cors_origins_env = os.environ.get('CORS_ALLOWED_ORIGINS', 'http://localhost:3000,http://localhost:5173,http://localhost:5174')
-CORS_ALLOWED_ORIGINS = [origin.strip() for origin in cors_origins_env.split(',') if origin.strip()]
+# CORS & Cookie Security Configuration
+from corsheaders.defaults import default_headers
+
+CORS_ALLOWED_ORIGINS = get_env_list(
+    'CORS_ALLOWED_ORIGINS',
+    'http://localhost:3000,http://localhost:5173,http://localhost:5174'
+)
 CORS_ALLOW_CREDENTIALS = True
+CORS_ALLOW_HEADERS = list(default_headers) + [
+    'x-tenant-id',
+    'x-property-id',
+    'x-correlation-id',
+]
+
+CSRF_TRUSTED_ORIGINS = list(CORS_ALLOWED_ORIGINS)
+CSRF_COOKIE_HTTPONLY = False  # Allows SPA JS double-submit X-CSRFToken header
+CSRF_COOKIE_SAMESITE = 'Lax'
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = 'Lax'
+AUTH_COOKIE_SAMESITE = get_env_str('AUTH_COOKIE_SAMESITE', 'Lax' if DEBUG else 'Strict')
 
 # Redis & Channels configuration
-REDIS_URL = os.environ.get('REDIS_URL', 'redis://127.0.0.1:6379/0')
+REDIS_URL = get_env_str('REDIS_URL', 'redis://127.0.0.1:6379/0')
+WS_ALLOW_QUERY_TOKEN = get_env_bool('WS_ALLOW_QUERY_TOKEN', True)
 CHANNEL_LAYERS = {
     'default': {
         'BACKEND': 'channels_redis.core.RedisChannelLayer',
@@ -208,16 +249,69 @@ CHANNEL_LAYERS = {
 }
 
 # Celery configuration
-CELERY_BROKER_URL = os.environ.get('CELERY_BROKER_URL', 'redis://127.0.0.1:6379/1')
-CELERY_RESULT_BACKEND = os.environ.get('CELERY_RESULT_BACKEND', 'redis://127.0.0.1:6379/2')
+CELERY_BROKER_URL = get_env_str('CELERY_BROKER_URL', 'redis://127.0.0.1:6379/1')
+CELERY_RESULT_BACKEND = get_env_str('CELERY_RESULT_BACKEND', 'redis://127.0.0.1:6379/2')
 CELERY_ACCEPT_CONTENT = ['json']
 CELERY_TASK_SERIALIZER = 'json'
 CELERY_RESULT_SERIALIZER = 'json'
 CELERY_TIMEZONE = TIME_ZONE
+CELERY_TASK_ACKS_LATE = True
+CELERY_TASK_REJECT_ON_WORKER_LOST = True
+CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
+CELERY_TASK_DEFAULT_RETRY_DELAY = 10
+CELERY_TASK_ALWAYS_EAGER = get_env_bool('CELERY_TASK_ALWAYS_EAGER', False)
 
 # Email backend
-EMAIL_BACKEND = os.environ.get('EMAIL_BACKEND', 'django.core.mail.backends.console.EmailBackend')
-DEFAULT_FROM_EMAIL = os.environ.get('DEFAULT_FROM_EMAIL', 'no-reply@omnihospitality.com')
+EMAIL_BACKEND = get_env_str('EMAIL_BACKEND', 'django.core.mail.backends.console.EmailBackend')
+DEFAULT_FROM_EMAIL = get_env_str('DEFAULT_FROM_EMAIL', 'no-reply@omnihospitality.com')
+
+# OTP configuration
+OTP_EXPIRY_SECONDS = get_env_int('OTP_EXPIRY_SECONDS', 600, min_value=60)
+OTP_VERIFICATION_TOKEN_TTL_SECONDS = get_env_int('OTP_VERIFICATION_TOKEN_TTL_SECONDS', 900, min_value=60)
+OTP_RESEND_COOLDOWN_SECONDS = get_env_int('OTP_RESEND_COOLDOWN_SECONDS', 30, min_value=0)
+
+# Structured Logging
+LOG_LEVEL = get_env_str('DJANGO_LOG_LEVEL', 'INFO').upper()
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'filters': {
+        'request_context': {
+            '()': 'common.logging.RequestContextFilter',
+        },
+    },
+    'formatters': {
+        'structured_console': {
+            'format': '%(asctime)s %(levelname)s [%(name)s] [req=%(request_id)s tenant=%(tenant_code)s] %(message)s',
+        },
+        'json': {
+            '()': 'common.logging.StructuredJsonFormatter',
+        },
+    },
+    'handlers': {
+        'console': {
+            'class': 'logging.StreamHandler',
+            'filters': ['request_context'],
+            'formatter': 'structured_console' if DEBUG else 'json',
+        },
+    },
+    'root': {
+        'handlers': ['console'],
+        'level': LOG_LEVEL,
+    },
+    'loggers': {
+        'django': {
+            'handlers': ['console'],
+            'level': LOG_LEVEL,
+            'propagate': False,
+        },
+        'hmos.audit': {
+            'handlers': ['console'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+    },
+}
 
 
 # Django Unfold Admin Dashboard Configuration

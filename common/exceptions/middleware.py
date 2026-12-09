@@ -3,7 +3,7 @@ Middleware for correlation IDs and distributed request tracing.
 Implements RequestIDMiddleware from Multi-Tenant SaaS Architecture Blueprint.
 """
 import uuid
-from common.context import set_current_request_id
+from common.context import set_current_request_id, clear_current_request_id
 
 
 class CorrelationIdMiddleware:
@@ -24,10 +24,13 @@ class CorrelationIdMiddleware:
         request.request_id = request_id
         set_current_request_id(request_id)
 
-        response = self.get_response(request)
-        response['X-Request-ID'] = request_id
-        response['X-Correlation-ID'] = request_id
-        return response
+        try:
+            response = self.get_response(request)
+            response['X-Request-ID'] = request_id
+            response['X-Correlation-ID'] = request_id
+            return response
+        finally:
+            clear_current_request_id()
 
 
 # Blueprint compliance alias
