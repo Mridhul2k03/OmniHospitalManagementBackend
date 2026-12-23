@@ -130,6 +130,7 @@ class UserSerializer(serializers.ModelSerializer):
         )
         read_only_fields = ('id', 'full_name', 'date_joined', 'is_superuser', 'is_email_verified', 'is_phone_verified')
         extra_kwargs = {
+            'username': {'required': False, 'allow_blank': True},
             'password': {'write_only': True, 'required': False},
             'assigned_properties': {'required': False},
         }
@@ -179,8 +180,24 @@ class UserSerializer(serializers.ModelSerializer):
         return attrs
 
     def create(self, validated_data):
+        import uuid
+
         password = validated_data.pop('password', None)
         assigned_properties = validated_data.pop('assigned_properties', None)
+        if validated_data.get('email'):
+            validated_data['email'] = validated_data['email'].strip().lower()
+        raw_username = (validated_data.get('username') or '').strip()
+        if not raw_username:
+            email = validated_data.get('email') or ''
+            base_username = (email.split('@')[0] if '@' in email else 'user').strip() or 'user'
+            base_username = base_username[:140]
+            candidate = base_username
+            while User.objects.filter(username=candidate).exists():
+                candidate = f"{base_username[:140]}_{uuid.uuid4().hex[:4]}"
+            validated_data['username'] = candidate
+        else:
+            validated_data['username'] = raw_username
+
         user = User(**validated_data)
         if password:
             validate_password(password, user)
@@ -195,6 +212,8 @@ class UserSerializer(serializers.ModelSerializer):
     def update(self, instance, validated_data):
         password = validated_data.pop('password', None)
         assigned_properties = validated_data.pop('assigned_properties', None)
+        if 'username' in validated_data and not (validated_data['username'] or '').strip():
+            validated_data.pop('username')
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
         if password:

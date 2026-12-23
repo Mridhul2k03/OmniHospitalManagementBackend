@@ -43,6 +43,8 @@ from .spa import (
 )
 from .security import (
     SecurityGateLog,
+    CloakroomSection,
+    CloakroomSlot,
     CloakroomTicket,
 )
 from .banquets import (
@@ -83,6 +85,8 @@ __all__ = [
     'SpaService',
     'SpaAppointment',
     'SecurityGateLog',
+    'CloakroomSection',
+    'CloakroomSlot',
     'CloakroomTicket',
     'BanquetVenue',
     'BanquetEvent',

@@ -182,7 +182,7 @@ REST_FRAMEWORK = {
 
 # SimpleJWT configuration
 SIMPLE_JWT = {
-    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=get_env_int('JWT_ACCESS_TOKEN_LIFETIME_MINUTES', 60, min_value=1)),
+    'ACCESS_TOKEN_LIFETIME': timedelta(days=get_env_int('JWT_ACCESS_TOKEN_LIFETIME_MINUTES', 60, min_value=1)),
     'REFRESH_TOKEN_LIFETIME': timedelta(days=get_env_int('JWT_REFRESH_TOKEN_LIFETIME_DAYS', 7, min_value=1)),
     'ROTATE_REFRESH_TOKENS': True,
     'BLACKLIST_AFTER_ROTATION': True,
@@ -263,7 +263,14 @@ CELERY_TASK_ALWAYS_EAGER = get_env_bool('CELERY_TASK_ALWAYS_EAGER', False)
 
 # Email backend
 EMAIL_BACKEND = get_env_str('EMAIL_BACKEND', 'django.core.mail.backends.console.EmailBackend')
-DEFAULT_FROM_EMAIL = get_env_str('DEFAULT_FROM_EMAIL', 'no-reply@omnihospitality.com')
+EMAIL_HOST = get_env_str('EMAIL_HOST', 'localhost')
+EMAIL_PORT = get_env_int('EMAIL_PORT', 587, min_value=1)
+EMAIL_HOST_USER = get_env_str('EMAIL_HOST_USER', '')
+EMAIL_HOST_PASSWORD = get_env_str('EMAIL_HOST_PASSWORD', '')
+EMAIL_USE_TLS = get_env_bool('EMAIL_USE_TLS', False)
+EMAIL_USE_SSL = get_env_bool('EMAIL_USE_SSL', False)
+EMAIL_TIMEOUT = get_env_int('EMAIL_TIMEOUT', 15, min_value=1)
+DEFAULT_FROM_EMAIL = get_env_str('DEFAULT_FROM_EMAIL', EMAIL_HOST_USER or 'no-reply@omnihospitality.com')
 
 # OTP configuration
 OTP_EXPIRY_SECONDS = get_env_int('OTP_EXPIRY_SECONDS', 600, min_value=60)

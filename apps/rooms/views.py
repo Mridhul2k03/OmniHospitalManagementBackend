@@ -3,7 +3,7 @@ from django.shortcuts import get_object_or_404
 from django.utils.text import slugify
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError as DRFValidationError
 from rest_framework.response import Response
 from common.permissions import HasResourcePermission, IsShareholderReadOnly, IsSuperAdmin
 from common.tenancy.access import (
@@ -20,6 +20,36 @@ from .serializers import (
     RatePlanSerializer,
     RoomRateSerializer,
 )
+
+
+def _resolve_target_property(user, property_obj, resource_label: str = 'resource'):
+    """
+    Resolve and authorize the target Property for room/rate creation.
+    Distinguishes missing organization properties (400) from property-scope denial (403).
+    """
+    if property_obj is not None:
+        validate_tenant_and_property_access(user, property_obj, label='Property')
+        return property_obj
+
+    org = resolve_effective_organization(user)
+    if not org:
+        raise PermissionDenied("An active organization context is required.")
+
+    resolved = filter_queryset_by_property_scope(
+        Property.objects.for_user(user), user, property_field='self'
+    ).first()
+    if resolved is not None:
+        return resolved
+
+    if not Property.objects.filter(organization=org).exists():
+        raise DRFValidationError({
+            'property': (
+                f"No active property exists for organization '{org.name}'. "
+                f"Create a property first before creating a {resource_label}."
+            )
+        })
+
+    raise PermissionDenied(f"An authorized property is required to create a {resource_label}.")
 
 
 class RoomAmenityViewSet(viewsets.ModelViewSet):
@@ -48,15 +78,11 @@ class RoomTypeViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         user = self.request.user
-        property_obj = serializer.validated_data.get('property')
-        if property_obj is not None:
-            validate_tenant_and_property_access(user, property_obj, label='Property')
-        else:
-            property_obj = filter_queryset_by_property_scope(
-                Property.objects.for_user(user), user, property_field='self'
-            ).first()
-            if not property_obj:
-                raise PermissionDenied("An authorized property is required to create a room type.")
+        property_obj = _resolve_target_property(
+            user,
+            serializer.validated_data.get('property'),
+            resource_label='room type',
+        )
 
         name = serializer.validated_data.get('name', 'Room Type')
         code = serializer.validated_data.get('code')
@@ -90,15 +116,11 @@ class RoomViewSet(viewsets.ModelViewSet):
         if not (user.is_superuser or role in allowed_roles):
             raise PermissionDenied("Only administrative or management personnel can create rooms.")
 
-        property_obj = serializer.validated_data.get('property')
-        if property_obj is not None:
-            validate_tenant_and_property_access(user, property_obj, label='Property')
-        else:
-            property_obj = filter_queryset_by_property_scope(
-                Property.objects.for_user(user), user, property_field='self'
-            ).first()
-            if not property_obj:
-                raise PermissionDenied("An authorized property is required to create a room.")
+        property_obj = _resolve_target_property(
+            user,
+            serializer.validated_data.get('property'),
+            resource_label='room',
+        )
 
         room_type_obj = serializer.validated_data.get('room_type')
         if room_type_obj is not None:

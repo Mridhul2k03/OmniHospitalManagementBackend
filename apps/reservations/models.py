@@ -39,6 +39,8 @@ class Reservation(TenantScopedModel):
 
     check_in_date = models.DateField(db_index=True)
     check_out_date = models.DateField(db_index=True)
+    check_in_time = models.TimeField(null=True, blank=True)
+    check_out_time = models.TimeField(null=True, blank=True)
     total_adults = models.PositiveIntegerField(default=1)
     total_children = models.PositiveIntegerField(default=0)
 

@@ -38,6 +38,10 @@ from .transport import (
 from .security_cloakroom import (
     SecurityGateLogsView,
     SecurityGateExitView,
+    CloakroomSectionsView,
+    CloakroomSectionDetailView,
+    CloakroomSlotsView,
+    CloakroomSlotDetailView,
     CloakroomTicketsView,
     CloakroomReleaseView,
 )
@@ -110,6 +114,10 @@ __all__ = [
     'EventsVenueAvailabilityView',
     'EventsView',
     'EventsFolioView',
+    'CloakroomSectionsView',
+    'CloakroomSectionDetailView',
+    'CloakroomSlotsView',
+    'CloakroomSlotDetailView',
     'CloakroomTicketsView',
     'CloakroomReleaseView',
     'OperationalEventsReplayView',

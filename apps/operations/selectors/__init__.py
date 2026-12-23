@@ -25,6 +25,7 @@ from .transport import (
 from .security_cloakroom import (
     get_gate_logs_for_user,
     get_cloakroom_tickets_for_user,
+    get_cloakroom_sections_for_user,
 )
 from .inventory import (
     get_stock_items_for_user,
@@ -59,6 +60,7 @@ __all__ = [
     'get_transport_trips_for_user',
     'get_gate_logs_for_user',
     'get_cloakroom_tickets_for_user',
+    'get_cloakroom_sections_for_user',
     'get_stock_items_for_user',
     'get_stock_movements_for_user',
     'get_purchase_orders_for_user',

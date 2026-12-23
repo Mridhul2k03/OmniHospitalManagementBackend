@@ -48,6 +48,7 @@ class MaintenanceTicket(TenantScopedModel):
         ('low', 'Low'),
         ('medium', 'Medium'),
         ('high', 'High'),
+        ('urgent', 'Urgent'),
         ('critical', 'Critical'),
         ('emergency', 'Emergency'),
     ]

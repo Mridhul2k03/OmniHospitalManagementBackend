@@ -7,12 +7,26 @@ from decimal import Decimal
 from datetime import datetime
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
-from rest_framework.exceptions import ValidationError
-from django.core.exceptions import ValidationError as DjangoValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from common.pms_states import validate_reservation_transition, validate_room_assignable
 from .models import Reservation, ReservationRoom
 from apps.availability.services import AvailabilityService
 from apps.rooms.models import RoomType, Room
+
+_UNSET = object()
+
+
+def normalize_reservation_source(raw_source: str, fallback: str = None) -> str:
+    """Normalize booking source/channel strings against Reservation.SOURCE_CHOICES."""
+    if not raw_source or not str(raw_source).strip():
+        return fallback
+    norm = str(raw_source).strip().upper()
+    if norm == 'OTA':
+        norm = 'OTA_BOOKING_COM'
+    valid_sources = {k for k, _ in Reservation.SOURCE_CHOICES}
+    if norm not in valid_sources:
+        raise ValidationError({'source': f"Invalid reservation source '{raw_source}'."})
+    return norm
 
 
 class ReservationService:
@@ -38,6 +52,8 @@ class ReservationService:
         idempotency_key=None,
         allocated_room=None,
         room_count=1,
+        check_in_time=None,
+        check_out_time=None,
     ):
         if room_count < 1:
             raise ValidationError("room_count must be at least 1.")
@@ -53,6 +69,8 @@ class ReservationService:
 
         num_nights = (check_out_date - check_in_date).days
         total_amount = room_type.base_price * num_nights * room_count
+        resolved_check_in_time = check_in_time if check_in_time is not None else getattr(property_obj, 'check_in_time', None)
+        resolved_check_out_time = check_out_time if check_out_time is not None else getattr(property_obj, 'check_out_time', None)
 
         with transaction.atomic():
             # 1. Concurrency-safe Idempotency Check inside atomic block
@@ -101,6 +119,8 @@ class ReservationService:
                 status='CONFIRMED',
                 check_in_date=check_in_date,
                 check_out_date=check_out_date,
+                check_in_time=resolved_check_in_time,
+                check_out_time=resolved_check_out_time,
                 total_adults=total_adults,
                 total_children=total_children,
                 total_amount=total_amount,
@@ -130,8 +150,12 @@ class ReservationService:
         total_adults=None,
         total_children=None,
         special_requests=None,
+        check_in_time=_UNSET,
+        check_out_time=_UNSET,
+        room_id=_UNSET,
+        source=None,
     ):
-        """Atomically modify dates, room type, or metadata while keeping availability locked cleanly."""
+        """Atomically modify dates, times, room category, room unit, source, or metadata while keeping availability locked cleanly."""
         with transaction.atomic():
             reservation = Reservation.objects.select_for_update().get(pk=reservation.pk)
             if reservation.status not in ('PENDING', 'CONFIRMED'):
@@ -207,6 +231,51 @@ class ReservationService:
                 reservation.check_in_date = new_check_in
                 reservation.check_out_date = new_check_out
                 reservation.total_amount = new_room_type.base_price * num_nights * room_count
+
+            if room_id is not _UNSET:
+                if room_id is None:
+                    for rr in res_rooms:
+                        if rr.allocated_room_id is not None:
+                            rr.allocated_room = None
+                            rr.save(update_fields=['allocated_room'])
+                else:
+                    locked_room = Room.objects.select_for_update().filter(id=room_id, is_active=True).first()
+                    if locked_room is None:
+                        raise ValidationError({'room_id': 'Selected room is invalid or inactive.'})
+                    if locked_room.property_id != reservation.property_id:
+                        raise PermissionDenied("Selected room does not belong to the reservation property.")
+                    if new_room_type and locked_room.room_type_id != new_room_type.id:
+                        raise ValidationError({'room_id': 'Selected room does not match the selected room category.'})
+                    try:
+                        validate_room_assignable(locked_room, for_checkin=False)
+                    except DjangoValidationError as exc:
+                        raise ValidationError(exc.message)
+                    if AvailabilityService.check_physical_room_conflict(
+                        locked_room,
+                        new_check_in,
+                        new_check_out,
+                        exclude_reservation_id=reservation.id,
+                    ):
+                        raise ValidationError(
+                            f"Room {locked_room.room_number} is already booked for overlapping dates."
+                        )
+                    if res_rooms:
+                        res_rooms[0].allocated_room = locked_room
+                        res_rooms[0].save(update_fields=['allocated_room'])
+                    elif new_room_type:
+                        ReservationRoom.objects.create(
+                            reservation=reservation,
+                            room_type=new_room_type,
+                            allocated_room=locked_room,
+                            nightly_rate=new_room_type.base_price,
+                        )
+
+            if check_in_time is not _UNSET:
+                reservation.check_in_time = check_in_time
+            if check_out_time is not _UNSET:
+                reservation.check_out_time = check_out_time
+            if source is not None:
+                reservation.source = normalize_reservation_source(source)
 
             if total_adults is not None:
                 if total_adults < 1:

@@ -21,6 +21,18 @@ class RoomTypeSerializer(serializers.ModelSerializer):
         fields = '__all__'
         validators = []
 
+    def validate(self, attrs):
+        base_price = attrs.get('base_price', getattr(self.instance, 'base_price', None))
+        if base_price is not None and base_price < 0:
+            raise serializers.ValidationError({'base_price': 'Base price cannot be negative.'})
+
+        base_occ = attrs.get('base_occupancy', getattr(self.instance, 'base_occupancy', 2))
+        max_occ = attrs.get('max_occupancy', getattr(self.instance, 'max_occupancy', 4))
+        if base_occ is not None and max_occ is not None and max_occ < base_occ:
+            raise serializers.ValidationError({'max_occupancy': 'Maximum occupancy must be >= base occupancy.'})
+
+        return attrs
+
 
 class RoomSerializer(serializers.ModelSerializer):
     room_type_name = serializers.CharField(source='room_type.name', read_only=True)

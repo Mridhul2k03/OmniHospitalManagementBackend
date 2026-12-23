@@ -9,6 +9,8 @@ import logging
 import os
 import re
 import secrets
+import smtplib
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -22,7 +24,7 @@ from django.core.validators import validate_email
 from django.db import transaction
 from django.db.models import F
 from django.utils import timezone
-from rest_framework.exceptions import Throttled, ValidationError
+from rest_framework.exceptions import APIException, Throttled, ValidationError
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
@@ -164,6 +166,12 @@ def revoke_user_tokens(user=None, refresh_token_str: str = None, bump_version: b
             logger.exception("Failed clearing OutstandingToken entries for user %s", user.pk)
 
 
+class OTPDeliveryError(APIException):
+    status_code = 503
+    default_detail = "Verification code delivery is temporarily unavailable. Please verify mail/SMS configuration or try again."
+    default_code = "otp_delivery_unavailable"
+
+
 class OTPService:
     """Service layer managing registration OTP lifecycle."""
 
@@ -212,29 +220,39 @@ class OTPService:
                     detail=f"Please wait {wait_seconds} seconds before requesting another verification code."
                 )
 
-        # Invalidate previous active OTPs for the same channel & target
-        RegistrationOTP.objects.filter(
-            channel=channel,
-            target=target,
-            purpose=purpose,
-            is_consumed=False,
-        ).update(is_consumed=True, consumed_at=now)
+        # Wrap invalidation, creation, and dispatch in a transaction so failed delivery does not consume cooldown
+        with transaction.atomic():
+            RegistrationOTP.objects.filter(
+                channel=channel,
+                target=target,
+                purpose=purpose,
+                is_consumed=False,
+            ).update(is_consumed=True, consumed_at=now)
 
-        otp_code = f"{secrets.randbelow(900000) + 100000}"
-        expiry_minutes = max(1, expiry_seconds // 60)
+            otp_code = f"{secrets.randbelow(900000) + 100000}"
+            expiry_minutes = max(1, expiry_seconds // 60)
 
-        RegistrationOTP.objects.create(
-            channel=channel,
-            target=target,
-            purpose=purpose,
-            otp_hash=_hash_otp(channel, target, otp_code),
-            expires_at=now + timedelta(seconds=expiry_seconds),
-        )
+            RegistrationOTP.objects.create(
+                channel=channel,
+                target=target,
+                purpose=purpose,
+                otp_hash=_hash_otp(channel, target, otp_code),
+                expires_at=now + timedelta(seconds=expiry_seconds),
+            )
 
-        if channel == 'email':
-            _dispatch_email_otp(target, otp_code, expiry_minutes, purpose=purpose)
-        else:
-            _dispatch_sms_otp(target, otp_code, expiry_minutes)
+            try:
+                if channel == 'email':
+                    _dispatch_email_otp(target, otp_code, expiry_minutes, purpose=purpose)
+                else:
+                    _dispatch_sms_otp(target, otp_code, expiry_minutes)
+            except (OSError, smtplib.SMTPException, urllib.error.URLError, RuntimeError) as exc:
+                logger.error(
+                    "Failed dispatching %s OTP to %s: %s",
+                    channel,
+                    mask_target(channel, target),
+                    type(exc).__name__,
+                )
+                raise OTPDeliveryError() from exc
 
         return {
             'channel': channel,

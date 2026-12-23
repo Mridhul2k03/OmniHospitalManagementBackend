@@ -137,8 +137,11 @@ class ReservationViewSet(viewsets.ModelViewSet):
             return Response({'success': False, 'error': {'code': 'NO_ROOM_TYPE', 'message': 'No room category available for this property.'}}, status=status.HTTP_400_BAD_REQUEST)
 
         organization = org
-        source = (data.get('channel') or data.get('source') or 'DIRECT').upper()
+        raw_source = (data.get('channel') or data.get('source') or 'DIRECT').strip().upper()
+        source = 'OTA_BOOKING_COM' if raw_source == 'OTA' else raw_source
         room_count = data.get('quantity') or data.get('room_count') or 1
+        check_in_time = data['check_in_time'] if data.get('check_in_time') is not None else data.get('checkInTime')
+        check_out_time = data['check_out_time'] if data.get('check_out_time') is not None else data.get('checkOutTime')
 
         reservation = ReservationService.create_reservation(
             organization=organization,
@@ -154,9 +157,11 @@ class ReservationViewSet(viewsets.ModelViewSet):
             idempotency_key=data.get('idempotency_key'),
             allocated_room=allocated_room,
             room_count=room_count,
+            check_in_time=check_in_time,
+            check_out_time=check_out_time,
         )
 
-        if allocated_room and (data.get('auto_check_in') or data.get('autoCheckIn')):
+        if allocated_room and (data.get('auto_check_in') or data.get('autoCheckIn')) and reservation.status in ('CONFIRMED', 'PENDING'):
             from apps.frontoffice.services import FrontOfficeService
             FrontOfficeService.check_in(
                 reservation=reservation,
@@ -165,6 +170,7 @@ class ReservationViewSet(viewsets.ModelViewSet):
                 is_id_verified=True,
                 key_cards_issued=1
             )
+            reservation.refresh_from_db()
 
         res_serializer = self.get_serializer(reservation)
         return Response({
@@ -191,7 +197,7 @@ class ReservationViewSet(viewsets.ModelViewSet):
         req_ser = ModifyReservationRequestSerializer(data=request.data, partial=partial)
         req_ser.is_valid(raise_exception=True)
         d = req_ser.validated_data
-        updated = ReservationService.modify_reservation(
+        modify_kwargs = dict(
             reservation=reservation,
             check_in_date=d.get('check_in_date'),
             check_out_date=d.get('check_out_date'),
@@ -199,7 +205,16 @@ class ReservationViewSet(viewsets.ModelViewSet):
             total_adults=d.get('total_adults'),
             total_children=d.get('total_children'),
             special_requests=d.get('special_requests'),
+            source=d.get('source'),
         )
+        if 'check_in_time' in d:
+            modify_kwargs['check_in_time'] = d['check_in_time']
+        if 'check_out_time' in d:
+            modify_kwargs['check_out_time'] = d['check_out_time']
+        if 'room_id' in d:
+            modify_kwargs['room_id'] = d['room_id']
+
+        updated = ReservationService.modify_reservation(**modify_kwargs)
         return Response({'success': True, 'reservation': self.get_serializer(updated).data})
 
     def perform_destroy(self, instance):

@@ -56,6 +56,12 @@ def serialize_transport_driver(driver: Driver, viewer=None) -> dict:
     }
 
 
+def _fmt_dt(val):
+    if not val:
+        return None
+    return val.isoformat() if hasattr(val, 'isoformat') else str(val)
+
+
 def serialize_transport_trip(trip: TransportTrip, viewer=None) -> dict:
     can_pii = _can_view_guest_pii(viewer)
     return {
@@ -66,19 +72,21 @@ def serialize_transport_trip(trip: TransportTrip, viewer=None) -> dict:
         "roomNumber": trip.room_number,
         "pickupLocation": trip.pickup_location,
         "dropoffLocation": trip.dropoff_location,
-        "pickupTime": trip.pickup_time.isoformat() if trip.pickup_time else None,
+        "pickupTime": _fmt_dt(trip.pickup_time),
         "passengerCount": trip.passenger_count,
         "flightNumber": trip.flight_number,
         "status": trip.status,
         "fare": float(trip.fare) if trip.fare is not None else None,
         "paymentMethod": trip.payment_method,
         "billedChargeEventId": str(trip.billed_charge_event_id) if trip.billed_charge_event_id else None,
-        "billedAt": trip.billed_at.isoformat() if trip.billed_at else None,
+        "billedAt": _fmt_dt(trip.billed_at),
         "vendorName": trip.vendor_name,
         "vehicleId": str(trip.vehicle_id) if trip.vehicle_id else None,
         "vehicleName": trip.vehicle.name if trip.vehicle else "Unassigned",
+        "vehiclePlate": trip.vehicle.license_plate if trip.vehicle else "",
+        "vehicleTypeRequested": getattr(trip, 'vehicle_type_requested', ''),
         "driverId": str(trip.driver_id) if trip.driver_id else None,
         "driverName": trip.driver.employee.full_name if trip.driver and trip.driver.employee else "Unassigned",
-        "actualPickupTime": trip.actual_pickup_time.isoformat() if trip.actual_pickup_time else None,
-        "actualDropoffTime": trip.actual_dropoff_time.isoformat() if trip.actual_dropoff_time else None,
+        "actualPickupTime": _fmt_dt(trip.actual_pickup_time),
+        "actualDropoffTime": _fmt_dt(trip.actual_dropoff_time),
     }

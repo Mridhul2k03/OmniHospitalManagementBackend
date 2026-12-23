@@ -187,3 +187,123 @@ class TestAPIStandardizationAndContracts:
         sw_tenant = c_admin.post("/api/v1/auth/switch-tenant/", {"tenant_id": str(self.org.id)}, format="json")
         assert sw_tenant.status_code == status.HTTP_200_OK
         assert sw_tenant.data["active_tenant"]["id"] == str(self.org.id)
+
+    def test_room_type_property_resolution_and_validation(self):
+        # 1. Organization with zero properties gets clear 400 VALIDATION_ERROR instead of misleading 403
+        empty_org = Organization.objects.create(
+            name="Fresh Empty Org",
+            code="FRESHORG",
+            contact_email="fresh@contract.example",
+            subscription_tier="ENTERPRISE",
+        )
+        fresh_admin = User.objects.create_user(
+            email="freshadmin@contract.example",
+            username="freshadmin",
+            password="SecurePassword123!",
+            organization=empty_org,
+            role="ORG_ADMIN",
+        )
+        c_fresh = self._client(fresh_admin)
+        no_prop_res = c_fresh.post(
+            "/api/v1/rooms/types/",
+            {
+                "name": "Deluxe Category",
+                "base_price": 300,
+                "max_occupancy": 2,
+                "base_occupancy": 2,
+                "description": "",
+                "property": "",
+            },
+            format="json",
+        )
+        assert no_prop_res.status_code == status.HTTP_400_BAD_REQUEST
+        assert no_prop_res.data["error"]["code"] == "VALIDATION_ERROR"
+        assert "property" in no_prop_res.data["error"]["details"]
+
+        # 2. Organization with an active property auto-resolves blank/omitted property -> 201 Created
+        c_admin = self._client(self.admin)
+        ok_res = c_admin.post(
+            "/api/v1/rooms/types/",
+            {
+                "name": "Executive Suite",
+                "base_price": 300,
+                "max_occupancy": 2,
+                "base_occupancy": 2,
+                "description": "",
+                "property": "",
+            },
+            format="json",
+        )
+        assert ok_res.status_code == status.HTTP_201_CREATED
+        assert str(ok_res.data["property"]) == str(self.prop.id)
+
+        # 3. Invalid occupancy constraints return clean 400 instead of DB 500
+        bad_occ_res = c_admin.post(
+            "/api/v1/rooms/types/",
+            {
+                "name": "Invalid Occ",
+                "base_price": 150,
+                "base_occupancy": 4,
+                "max_occupancy": 2,
+                "property": str(self.prop.id),
+            },
+            format="json",
+        )
+        assert bad_occ_res.status_code == status.HTTP_400_BAD_REQUEST
+        assert bad_occ_res.data["error"]["code"] == "VALIDATION_ERROR"
+
+        # 4. Property-restricted user with unauthorized property scope gets 403
+        prop_b = Property.objects.create(
+            organization=self.org,
+            name="Contract Annex",
+            code="CNT-B",
+            address="2 Contract Rd",
+            city="Austin",
+            state="TX",
+            country="US",
+            postal_code="78702",
+            contact_email="annex@contract.example",
+            contact_phone="+15125550102",
+        )
+        mgr_a = User.objects.create_user(
+            email="mgra@contract.example",
+            username="mgra_contract",
+            password="SecurePassword123!",
+            organization=self.org,
+            role="PROPERTY_MANAGER",
+        )
+        mgr_a.assigned_properties.add(self.prop)
+        from rest_framework_simplejwt.tokens import RefreshToken
+
+        mgr_client = APIClient()
+        mgr_token = str(RefreshToken.for_user(mgr_a).access_token)
+        mgr_client.credentials(HTTP_AUTHORIZATION=f"Bearer {mgr_token}")
+
+        # Explicit unauthorized sibling property returns 403
+        forbidden_explicit = mgr_client.post(
+            "/api/v1/rooms/types/",
+            {
+                "name": "Unauthorized Category",
+                "base_price": 200,
+                "max_occupancy": 2,
+                "base_occupancy": 1,
+                "property": str(prop_b.id),
+            },
+            format="json",
+        )
+        assert forbidden_explicit.status_code == status.HTTP_403_FORBIDDEN
+
+        # Unauthorized X-Property-ID header returns 403 via TenantMiddleware
+        forbidden_res = mgr_client.post(
+            "/api/v1/rooms/types/",
+            {
+                "name": "Unauthorized Category 2",
+                "base_price": 200,
+                "max_occupancy": 2,
+                "base_occupancy": 1,
+                "property": "",
+            },
+            format="json",
+            HTTP_X_PROPERTY_ID=str(prop_b.id),
+        )
+        assert forbidden_res.status_code == status.HTTP_403_FORBIDDEN

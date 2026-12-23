@@ -494,3 +494,60 @@ class TestAccountsAndAuth:
 
         add_res = django_client.get("/admin/accounts/user/add/")
         assert add_res.status_code == 200
+
+    def test_send_otp_delivery_failure_rolls_back_record_and_returns_503(self):
+        from unittest.mock import patch
+        from apps.accounts.models import RegistrationOTP
+
+        target_email = "smtpfail@example.com"
+        with patch("apps.accounts.services.send_mail", side_effect=ConnectionRefusedError("SMTP down")):
+            res = self.client.post(
+                reverse("register_send_otp"),
+                {"channel": "email", "email": target_email},
+                format="json",
+            )
+
+        assert res.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+        assert res.data["success"] is False
+        assert RegistrationOTP.objects.filter(target=target_email).count() == 0
+
+    def test_admin_create_user_derives_username_when_omitted(self):
+        org_admin = User.objects.create_user(
+            email="staffmgr@grandhorizon.com",
+            username="gh_staffmgr",
+            password="SecurePassword123!",
+            organization=self.org,
+            role="ORG_ADMIN",
+        )
+        admin_client = APIClient()
+        admin_client.force_authenticate(user=org_admin)
+
+        res1 = admin_client.post(
+            "/api/v1/auth/users/",
+            {
+                "email": "frontstaff@example.com",
+                "first_name": "Staff",
+                "last_name": "FrontDesk",
+                "password": "StrongStaffPass!2026",
+                "role": "FRONT_DESK",
+            },
+            format="json",
+        )
+        assert res1.status_code == status.HTTP_201_CREATED
+        assert res1.data["username"] == "frontstaff"
+        assert res1.data["role"] == "FRONT_DESK"
+
+        # Same email local-part from another domain auto-deduplicates username cleanly
+        res2 = admin_client.post(
+            "/api/v1/auth/users/",
+            {
+                "email": "frontstaff@otherdomain.com",
+                "first_name": "Staff Two",
+                "last_name": "FrontDesk",
+                "password": "StrongStaffPass!2026",
+                "role": "FRONT_DESK",
+            },
+            format="json",
+        )
+        assert res2.status_code == status.HTTP_201_CREATED
+        assert res2.data["username"].startswith("frontstaff_")

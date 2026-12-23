@@ -2,6 +2,10 @@
 from .security_cloakroom import (  # noqa: F401
     SecurityGateLogsView,
     SecurityGateExitView,
+    CloakroomSectionsView,
+    CloakroomSectionDetailView,
+    CloakroomSlotsView,
+    CloakroomSlotDetailView,
     CloakroomTicketsView,
     CloakroomReleaseView,
 )
@@ -32,6 +36,10 @@ from .channels_hr import (  # noqa: F401
 __all__ = [
     'SecurityGateLogsView',
     'SecurityGateExitView',
+    'CloakroomSectionsView',
+    'CloakroomSectionDetailView',
+    'CloakroomSlotsView',
+    'CloakroomSlotDetailView',
     'CloakroomTicketsView',
     'CloakroomReleaseView',
     'InventoryStockView',

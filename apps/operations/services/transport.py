@@ -1,9 +1,10 @@
 """Transport, Fleet, Driver, Vendor, and Trip Billing domain service."""
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, time
 from decimal import Decimal, InvalidOperation
 from django.db import transaction
 from django.utils import timezone
+from django.utils.dateparse import parse_date, parse_datetime, parse_time
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from common.auditing import emit_audit_event
@@ -41,6 +42,33 @@ class TransportService:
     VALID_VEHICLE_STATUSES = {c[0] for c in TransportVehicle.STATUS_CHOICES}
     VALID_DRIVER_STATUSES = {c[0] for c in Driver.STATUS_CHOICES}
     VALID_TRIP_STATUSES = {c[0] for c in TransportTrip.STATUS_CHOICES}
+    TRIP_STATUS_ALIASES = {
+        'scheduled': 'requested',
+        'pending': 'requested',
+    }
+
+    @staticmethod
+    def _parse_pickup_time(raw_val) -> datetime:
+        if raw_val is None or str(raw_val).strip() == "":
+            return timezone.now()
+        if isinstance(raw_val, datetime):
+            return timezone.make_aware(raw_val, timezone.get_current_timezone()) if timezone.is_naive(raw_val) else raw_val
+        text = str(raw_val).strip()
+        dt = parse_datetime(text)
+        if dt is not None:
+            return timezone.make_aware(dt, timezone.get_current_timezone()) if timezone.is_naive(dt) else dt
+        d = parse_date(text)
+        if d is not None:
+            return timezone.make_aware(datetime.combine(d, time(9, 0)), timezone.get_current_timezone())
+        t = parse_time(text)
+        if t is not None:
+            return timezone.make_aware(datetime.combine(timezone.localdate(), t), timezone.get_current_timezone())
+        raise ValidationError("Invalid pickupTime format. Expected ISO-8601 datetime or HH:MM time.")
+
+    @staticmethod
+    def _normalize_vehicle_category(raw_category) -> str:
+        val = str(raw_category or "sedan").strip().lower().replace(" ", "_")[:50]
+        return val or "sedan"
 
     @classmethod
     @transaction.atomic
@@ -52,7 +80,10 @@ class TransportService:
         if TransportVehicle.objects.filter(organization=organization, license_plate=plate).exists():
             raise ValidationError(f"Vehicle with license plate '{plate}' already exists.")
 
-        capacity = int(data.get("capacity", 4))
+        try:
+            capacity = int(data.get("capacity", 4))
+        except (ValueError, TypeError):
+            raise ValidationError("Vehicle capacity must be an integer.")
         if capacity < 1:
             raise ValidationError("Vehicle capacity must be at least 1.")
 
@@ -74,14 +105,14 @@ class TransportService:
             organization=organization,
             property=prop,
             vendor_user=vendor_user,
-            vendor_name=data.get("vendorName", ""),
-            name=data.get("name", f"Vehicle {plate}"),
+            vendor_name=str(data.get("vendorName") or ""),
+            name=str(data.get("name") or f"Vehicle {plate}").strip() or f"Vehicle {plate}",
             license_plate=plate,
-            category=(data.get("category") or "sedan").lower(),
+            category=cls._normalize_vehicle_category(data.get("category")),
             capacity=capacity,
             status=v_status,
-            make=data.get("make", ""),
-            model=data.get("model", ""),
+            make=str(data.get("make") or ""),
+            model=str(data.get("model") or ""),
         )
         return vehicle
 
@@ -89,22 +120,77 @@ class TransportService:
     @transaction.atomic
     def update_vehicle(cls, vehicle, data):
         locked = TransportVehicle.objects.select_for_update().get(pk=vehicle.pk)
+        if "licensePlate" in data:
+            new_plate = str(data["licensePlate"] or "").strip()
+            if not new_plate:
+                raise ValidationError("licensePlate cannot be blank.")
+            if (
+                TransportVehicle.all_objects.filter(
+                    organization=locked.organization,
+                    license_plate=new_plate,
+                )
+                .exclude(pk=locked.pk)
+                .exists()
+            ):
+                raise ValidationError(f"Vehicle with license plate '{new_plate}' already exists.")
+            locked.license_plate = new_plate
+        if "category" in data:
+            locked.category = cls._normalize_vehicle_category(data["category"])
+        if "make" in data:
+            locked.make = str(data["make"] or "")
+        if "model" in data:
+            locked.model = str(data["model"] or "")
         if "status" in data:
-            v_status = str(data["status"]).lower()
+            v_status = str(data["status"] or "").lower()
             if v_status not in cls.VALID_VEHICLE_STATUSES:
                 raise ValidationError(f"Unsupported vehicle status '{v_status}'.")
             locked.status = v_status
         if "capacity" in data:
-            cap = int(data["capacity"])
+            try:
+                cap = int(data["capacity"])
+            except (ValueError, TypeError):
+                raise ValidationError("Vehicle capacity must be an integer.")
             if cap < 1:
                 raise ValidationError("Vehicle capacity must be at least 1.")
             locked.capacity = cap
         if "vendorName" in data:
-            locked.vendor_name = data["vendorName"]
+            locked.vendor_name = str(data["vendorName"] or "")
         if "name" in data:
-            locked.name = data["name"]
+            new_name = str(data["name"] or "").strip()
+            if not new_name:
+                raise ValidationError("Vehicle name cannot be blank.")
+            locked.name = new_name
         locked.save()
         return locked
+
+    @classmethod
+    @transaction.atomic
+    def delete_vehicle(cls, vehicle, actor=None):
+        locked = TransportVehicle.objects.select_for_update().select_related('property').get(pk=vehicle.pk)
+        has_active_trip = (
+            TransportTrip.all_objects.filter(vehicle=locked)
+            .exclude(status__in=('completed', 'cancelled', 'no_show'))
+            .exists()
+        )
+        if has_active_trip:
+            raise ValidationError(
+                f"Cannot delete vehicle '{locked.name}' while it is assigned to an active transport trip."
+            )
+
+        org = locked.organization
+        prop_id = str(locked.property_id) if locked.property_id else None
+        veh_id = locked.id
+        plate = locked.license_plate
+        locked.delete()
+
+        emit_audit_event(
+            action='TRANSPORT_VEHICLE_DELETED',
+            resource_type='TransportVehicle',
+            resource_id=veh_id,
+            actor=actor,
+            organization=org,
+            metadata={'license_plate': plate, 'property_id': prop_id},
+        )
 
     @classmethod
     @transaction.atomic
@@ -209,20 +295,96 @@ class TransportService:
             if not folio:
                 return None, None
 
+        raw_pax = data.get("passengerCount")
+        if raw_pax is None or raw_pax == "":
+            passenger_count = 1
+        else:
+            try:
+                passenger_count = int(raw_pax)
+            except (ValueError, TypeError):
+                raise ValidationError("passengerCount must be an integer.")
+            if passenger_count < 1:
+                raise ValidationError("passengerCount must be at least 1.")
+
+        pickup_time = cls._parse_pickup_time(data.get("pickupTime"))
+
+        raw_status = str(data.get("status") or "requested").strip().lower()
+        trip_status = cls.TRIP_STATUS_ALIASES.get(raw_status, raw_status)
+        if trip_status not in cls.VALID_TRIP_STATUSES:
+            raise ValidationError(f"Unsupported transport trip status '{data.get('status')}'.")
+
+        vehicle = None
+        vehicle_type_requested = str(
+            data.get("vehicleTypeRequested") or data.get("vehicle_type_requested") or data.get("vehicleCategory") or ""
+        ).strip()[:120]
+        special_req = str(data.get("specialRequirements") or "").strip()
+        raw_vehicle_id = data.get("vehicleId")
+        if raw_vehicle_id:
+            try:
+                v_uuid = uuid.UUID(str(raw_vehicle_id))
+            except (ValueError, TypeError):
+                raise ValidationError("Invalid vehicleId UUID.")
+            vehicle = TransportVehicle.objects.select_for_update().filter(
+                organization=organization, id=v_uuid
+            ).first()
+            if not vehicle:
+                raise ValidationError("Selected vehicle not found in this organization.")
+            if vehicle.property_id and vehicle.property_id != prop.id:
+                raise PermissionDenied("Vehicle belongs to a different property than this trip.")
+            if vehicle.status != 'active':
+                raise ValidationError(f"Vehicle '{vehicle.name}' is unavailable (status: {vehicle.status}).")
+
+        driver = None
+        raw_driver_id = data.get("driverId")
+        if raw_driver_id:
+            try:
+                d_uuid = uuid.UUID(str(raw_driver_id))
+            except (ValueError, TypeError):
+                raise ValidationError("Invalid driverId UUID.")
+            driver = Driver.objects.select_for_update().select_related('employee').filter(
+                organization=organization, id=d_uuid
+            ).first()
+            if not driver:
+                raise ValidationError("Selected driver not found in this organization.")
+            if driver.property_id and driver.property_id != prop.id:
+                raise PermissionDenied("Driver belongs to a different property than this trip.")
+            if driver.status in ('unavailable', 'terminated'):
+                raise ValidationError(f"Driver is unavailable (status: {driver.status}).")
+
+        if vehicle is not None:
+            trip_status = 'assigned'
+        elif driver is not None and trip_status in ('requested', 'quoted'):
+            trip_status = 'assigned'
+
+        guest_name = str(data.get("guestName") or data.get("passengerName") or "Guest").strip() or "Guest"
+        room_number = str(data.get("roomNumber") or "").strip()
+        pickup_location = str(data.get("pickupLocation") or prop.name).strip() or prop.name
+        dropoff_location = str(data.get("dropoffLocation") or "Airport").strip() or "Airport"
+        flight_number = str(data.get("flightNumber") or "").strip()
+        vendor_name = str(data.get("vendorName") or "").strip()
+        if not vendor_name and vehicle is not None:
+            vendor_name = vehicle.vendor_name
+        notes = str(data.get("notes") or "").strip()
+
         trip = TransportTrip.objects.create(
             organization=organization,
             property=prop,
             trip_number=f"TRP-{uuid.uuid4().hex[:6].upper()}",
-            guest_name=data.get("guestName", "Guest"),
-            room_number=data.get("roomNumber", ""),
-            pickup_location=data.get("pickupLocation", prop.name),
-            dropoff_location=data.get("dropoffLocation", "Airport"),
-            pickup_time=data.get("pickupTime") or timezone.now(),
-            passenger_count=int(data.get("passengerCount", 1)),
-            flight_number=data.get("flightNumber", ""),
-            vendor_name=data.get("vendorName", ""),
+            guest_name=guest_name,
+            room_number=room_number,
+            pickup_location=pickup_location,
+            dropoff_location=dropoff_location,
+            pickup_time=pickup_time,
+            passenger_count=passenger_count,
+            flight_number=flight_number,
+            vendor_name=vendor_name,
+            vehicle=vehicle,
+            vehicle_type_requested=vehicle_type_requested,
+            driver=driver,
+            special_requirements=special_req,
+            notes=notes,
             fare=charge_amount,
-            status=data.get("status", "requested"),
+            status=trip_status,
         )
         event = None
         if post_to_folio and folio is not None:

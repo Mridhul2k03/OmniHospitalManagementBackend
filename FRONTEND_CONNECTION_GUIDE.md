@@ -4,7 +4,8 @@
 > [!NOTE]
 > All hostnames, tenant codes, tokens, and JSON examples below are **illustrative documentation examples** — do not hardcode sample tenant IDs or fake metrics in application UI code.
 
-**Target Architecture:** React 19 / TypeScript / Vite / Tailwind CSS / Axios / TanStack Query  
+**Target Architecture:** React 19 / TypeScript / Vite / Tailwin
+d CSS / Axios / TanStack Query  
 **Backend Architecture:** Python 3.12+ / Django 6.x / Django REST Framework / Django Channels (Daphne + Redis) / Celery  
 **Standard Base API URL:** `/api/v1/` (OpenAPI Schema: `/api/schema/`, Swagger UI: `/api/schema/swagger-ui/`, ReDoc: `/api/schema/redoc/`)  
 **WebSocket Gateway:** `ws://<host>/ws/` (or `wss://<host>/ws/` in production)  

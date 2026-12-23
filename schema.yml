@@ -1661,6 +1661,11 @@ paths:
           type: string
         description: Target property UUID
         required: true
+      - in: query
+        name: room_type_id
+        schema:
+          type: string
+        description: Optional RoomType UUID filter
       tags:
       - Availability & Inventory
       security:
@@ -3220,6 +3225,231 @@ paths:
                 type: object
                 additionalProperties: {}
           description: ''
+  /api/v1/cloakroom/sections/:
+    get:
+      operationId: cloakroom_sections_retrieve
+      parameters:
+      - in: header
+        name: X-Property-ID
+        schema:
+          type: string
+          format: uuid
+        description: Active Property UUID filter for multi-property authorized users.
+      - in: header
+        name: X-Tenant-ID
+        schema:
+          type: string
+        description: Organization UUID or slug code for tenant scoping (validated
+          against user access).
+      tags:
+      - Cloakroom & Luggage
+      security:
+      - BearerAuth: []
+      - jwtAuth: []
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+    post:
+      operationId: cloakroom_sections_create
+      parameters:
+      - in: header
+        name: X-Property-ID
+        schema:
+          type: string
+          format: uuid
+        description: Active Property UUID filter for multi-property authorized users.
+      - in: header
+        name: X-Tenant-ID
+        schema:
+          type: string
+        description: Organization UUID or slug code for tenant scoping (validated
+          against user access).
+      tags:
+      - Cloakroom & Luggage
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: {}
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              additionalProperties: {}
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: {}
+      security:
+      - BearerAuth: []
+      - jwtAuth: []
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+  /api/v1/cloakroom/sections/{id}/:
+    delete:
+      operationId: cloakroom_sections_destroy_by_id
+      parameters:
+      - in: header
+        name: X-Property-ID
+        schema:
+          type: string
+          format: uuid
+        description: Active Property UUID filter for multi-property authorized users.
+      - in: header
+        name: X-Tenant-ID
+        schema:
+          type: string
+        description: Organization UUID or slug code for tenant scoping (validated
+          against user access).
+      - in: path
+        name: id
+        schema:
+          type: string
+        required: true
+      tags:
+      - Cloakroom & Luggage
+      security:
+      - BearerAuth: []
+      - jwtAuth: []
+      - cookieAuth: []
+      responses:
+        '204':
+          description: No response body
+  /api/v1/cloakroom/slots/:
+    post:
+      operationId: cloakroom_slots_create
+      parameters:
+      - in: header
+        name: X-Property-ID
+        schema:
+          type: string
+          format: uuid
+        description: Active Property UUID filter for multi-property authorized users.
+      - in: header
+        name: X-Tenant-ID
+        schema:
+          type: string
+        description: Organization UUID or slug code for tenant scoping (validated
+          against user access).
+      tags:
+      - Cloakroom & Luggage
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: {}
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              additionalProperties: {}
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: {}
+      security:
+      - BearerAuth: []
+      - jwtAuth: []
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+  /api/v1/cloakroom/slots/{id}/:
+    patch:
+      operationId: cloakroom_slots_partial_update_by_id
+      parameters:
+      - in: header
+        name: X-Property-ID
+        schema:
+          type: string
+          format: uuid
+        description: Active Property UUID filter for multi-property authorized users.
+      - in: header
+        name: X-Tenant-ID
+        schema:
+          type: string
+        description: Organization UUID or slug code for tenant scoping (validated
+          against user access).
+      - in: path
+        name: id
+        schema:
+          type: string
+        required: true
+      tags:
+      - Cloakroom & Luggage
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: {}
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              additionalProperties: {}
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: {}
+      security:
+      - BearerAuth: []
+      - jwtAuth: []
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+    delete:
+      operationId: cloakroom_slots_destroy_by_id
+      parameters:
+      - in: header
+        name: X-Property-ID
+        schema:
+          type: string
+          format: uuid
+        description: Active Property UUID filter for multi-property authorized users.
+      - in: header
+        name: X-Tenant-ID
+        schema:
+          type: string
+        description: Organization UUID or slug code for tenant scoping (validated
+          against user access).
+      - in: path
+        name: id
+        schema:
+          type: string
+        required: true
+      tags:
+      - Cloakroom & Luggage
+      security:
+      - BearerAuth: []
+      - jwtAuth: []
+      - cookieAuth: []
+      responses:
+        '204':
+          description: No response body
   /api/v1/cloakroom/tickets/:
     get:
       operationId: cloakroom_tickets_retrieve
@@ -19776,6 +20006,30 @@ paths:
                 type: object
                 additionalProperties: {}
           description: ''
+    delete:
+      operationId: transport_fleet_destroy
+      parameters:
+      - in: header
+        name: X-Property-ID
+        schema:
+          type: string
+          format: uuid
+        description: Active Property UUID filter for multi-property authorized users.
+      - in: header
+        name: X-Tenant-ID
+        schema:
+          type: string
+        description: Organization UUID or slug code for tenant scoping (validated
+          against user access).
+      tags:
+      - Transport & Fleet
+      security:
+      - BearerAuth: []
+      - jwtAuth: []
+      - cookieAuth: []
+      responses:
+        '204':
+          description: No response body
   /api/v1/transport/trips/:
     get:
       operationId: transport_trips_retrieve
@@ -20254,6 +20508,30 @@ paths:
                 type: object
                 additionalProperties: {}
           description: ''
+    delete:
+      operationId: transport_vehicles_destroy
+      parameters:
+      - in: header
+        name: X-Property-ID
+        schema:
+          type: string
+          format: uuid
+        description: Active Property UUID filter for multi-property authorized users.
+      - in: header
+        name: X-Tenant-ID
+        schema:
+          type: string
+        description: Organization UUID or slug code for tenant scoping (validated
+          against user access).
+      tags:
+      - Transport & Fleet
+      security:
+      - BearerAuth: []
+      - jwtAuth: []
+      - cookieAuth: []
+      responses:
+        '204':
+          description: No response body
   /api/v1/transport/vehicles/{id}/:
     get:
       operationId: transport_vehicles_retrieve_by_id
@@ -20385,6 +20663,35 @@ paths:
                 type: object
                 additionalProperties: {}
           description: ''
+    delete:
+      operationId: transport_vehicles_destroy_by_id
+      parameters:
+      - in: header
+        name: X-Property-ID
+        schema:
+          type: string
+          format: uuid
+        description: Active Property UUID filter for multi-property authorized users.
+      - in: header
+        name: X-Tenant-ID
+        schema:
+          type: string
+        description: Organization UUID or slug code for tenant scoping (validated
+          against user access).
+      - in: path
+        name: id
+        schema:
+          type: string
+        required: true
+      tags:
+      - Transport & Fleet
+      security:
+      - BearerAuth: []
+      - jwtAuth: []
+      - cookieAuth: []
+      responses:
+        '204':
+          description: No response body
 components:
   schemas:
     AvailabilitySearchResponse:
@@ -20408,11 +20715,83 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AvailableRoomType'
+        available_rooms:
+          type: array
+          items:
+            $ref: '#/components/schemas/AvailableRoom'
+        default_room_id:
+          type: string
+          format: uuid
+          nullable: true
+        default_room:
+          allOf:
+          - $ref: '#/components/schemas/AvailableRoom'
+          nullable: true
       required:
       - available_room_types
+      - available_rooms
       - check_in
       - check_out
+      - default_room
+      - default_room_id
       - property_id
+      - total_nights
+    AvailableRoom:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        room_id:
+          type: string
+          format: uuid
+        room_number:
+          type: string
+        room_type_id:
+          type: string
+          format: uuid
+        room_type_name:
+          type: string
+        floor_id:
+          type: string
+          format: uuid
+          nullable: true
+        floor_name:
+          type: string
+          nullable: true
+        floor_number:
+          type: integer
+          nullable: true
+        status:
+          type: string
+        nightly_rate:
+          type: number
+          format: double
+        total_nights:
+          type: integer
+        estimated_total:
+          type: number
+          format: double
+        created_at:
+          type: string
+          format: date-time
+          nullable: true
+        is_default:
+          type: boolean
+          default: false
+      required:
+      - created_at
+      - estimated_total
+      - floor_id
+      - floor_name
+      - floor_number
+      - id
+      - nightly_rate
+      - room_id
+      - room_number
+      - room_type_id
+      - room_type_name
+      - status
       - total_nights
     AvailableRoomType:
       type: object
@@ -23110,6 +23489,14 @@ components:
         check_out_date:
           type: string
           format: date
+        check_in_time:
+          type: string
+          format: time
+          nullable: true
+        check_out_time:
+          type: string
+          format: time
+          nullable: true
         total_adults:
           type: integer
           maximum: 9223372036854775807
@@ -23316,7 +23703,6 @@ components:
           maxLength: 254
         username:
           type: string
-          minLength: 1
           maxLength: 150
         first_name:
           type: string
@@ -24398,6 +24784,14 @@ components:
         check_out_date:
           type: string
           format: date
+        check_in_time:
+          type: string
+          format: time
+          nullable: true
+        check_out_time:
+          type: string
+          format: time
+          nullable: true
         total_adults:
           type: integer
           maximum: 9223372036854775807
@@ -24466,6 +24860,14 @@ components:
         check_out_date:
           type: string
           format: date
+        check_in_time:
+          type: string
+          format: time
+          nullable: true
+        check_out_time:
+          type: string
+          format: time
+          nullable: true
         total_adults:
           type: integer
           maximum: 9223372036854775807
@@ -24680,12 +25082,18 @@ components:
           $ref: '#/components/schemas/RoomStatusEnum'
         is_active:
           type: boolean
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
         floor:
           type: string
           format: uuid
           nullable: true
       required:
       - base_price
+      - created_at
       - floor_name
       - floor_number
       - id
@@ -25383,7 +25791,6 @@ components:
       - is_phone_verified
       - is_superuser
       - organization_name
-      - username
     UserRequest:
       type: object
       properties:
@@ -25394,7 +25801,6 @@ components:
           maxLength: 254
         username:
           type: string
-          minLength: 1
           maxLength: 150
         first_name:
           type: string
@@ -25432,7 +25838,6 @@ components:
           maxLength: 128
       required:
       - email
-      - username
     UserRoleAssignment:
       type: object
       properties:

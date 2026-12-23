@@ -63,3 +63,6 @@ FRONTEND_CONNECTION_GUIDE.md
 FRONTEND_CONNECTION_GUIDE.md
 FRONTEND_OTP_REGISTRATION_PROMPT.txt
 PROJECT_ARCHITECTURE_AND_WORKING.txt
+celerybeat-schedule
+celerybeat-schedule-shm
+celerybeat-schedule-wal

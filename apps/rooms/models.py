@@ -67,6 +67,7 @@ class Room(models.Model):
     room_number = models.CharField(max_length=32, db_index=True)
     status = models.CharField(max_length=32, choices=STATUS_CHOICES, default='AVAILABLE', db_index=True)
     is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True, null=True, blank=True)
 
     class Meta:
         unique_together = ('property', 'room_number')

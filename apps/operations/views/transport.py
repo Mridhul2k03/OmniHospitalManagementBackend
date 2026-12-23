@@ -148,6 +148,15 @@ class TransportVehiclesView(APIView):
         updated = TransportService.update_vehicle(vehicle, request.data)
         return Response(serialize_transport_vehicle(updated))
 
+    def delete(self, request, pk=None):
+        qs = TransportVehicle.objects.for_user(request.user)
+        vehicle = (qs.filter(id=pk).first() if _is_uuid(pk) else qs.filter(license_plate=pk).first()) if pk else None
+        if not vehicle:
+            return Response({"error": "Vehicle not found"}, status=status.HTTP_404_NOT_FOUND)
+        self.check_object_permissions(request, vehicle)
+        TransportService.delete_vehicle(vehicle, actor=request.user)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
 
 class TransportDriversView(APIView):
     permission_classes = [permissions.IsAuthenticated, IsTransportStaff]

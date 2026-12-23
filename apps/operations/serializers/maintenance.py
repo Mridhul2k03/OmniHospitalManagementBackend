@@ -16,6 +16,7 @@ def serialize_maintenance_ticket(ticket: MaintenanceTicket) -> dict:
         "priority": ticket.priority,
         "status": ticket.status,
         "blocksRoom": ticket.blocks_room,
+        "estimatedCost": float(ticket.estimated_cost) if ticket.estimated_cost is not None else 0,
         "category": ticket.category.code if ticket.category else "general",
         "assignedTechnician": ticket.assigned_to.full_name if ticket.assigned_to else "Unassigned",
         "technicianId": str(ticket.assigned_to_id) if ticket.assigned_to_id else None,

@@ -4,34 +4,35 @@ This document tracks the segment-by-segment restructuring and improvement of the
 
 ## Segment Status Overview
 
-| Segment | Title | Status | Notes |
-| --- | --- | --- | --- |
-| Segment 00 | Global Instructions & Progress Setup | Completed | Created `AGENTS.md` and `docs/PROJECT_PROGRESS.md`; validated baseline Django checks and migrations. |
-| Segment 01 | Complete Codebase Audit | Completed | Audited full codebase, DB schema (64 models), API routes, dependencies, security/IDOR risks, and baseline tests (`43/43` passed). Created 6 audit deliverables. |
-| Segment 02 | Project Structure & Modular Architecture | Completed | Modularized `apps/operations` internally, extracted serializers/selectors across 9 apps, added `api/v1/` and `common/` modules, created target architecture & restructuring plan (`43/43` passed). |
-| Segment 03 | Core Infrastructure & Database Architecture | Completed | Added `env.py`, `testing.py`, `common/logging.py`, `common/auditing/`, exception/validator/base-model improvements, safe DB constraints/indexes & migrations (`billing`, `payments`, `reservations`), query optimizations, and ERD/migration/core infra docs (`43/43` passed in `6.76s`). |
-| Segment 04 | Multi-Tenancy and Property Isolation | Completed | Strengthened JWT/cookie `TenantContextMiddleware` with `ContextVar` org+property scoping, added `User.assigned_properties` (`accounts.0003`), created `access.py`/`cache.py`/`tasks.py`/`common.storage`, fixed WebSocket UUID auth & view/serializer IDORs, wrote `MULTI_TENANCY_AND_ISOLATION.md` & `tests/test_property_isolation.py` (`51/51` passed in `7.06s`). |
-| Segment 05 | Authentication and User Management | Completed | Enabled JWT refresh rotation + blacklisting, `token_version` session revocation, cookie CSRF double-submit + CORS headers, OTP password reset, password policy enforcement, no-secret SMS logging, enriched frontend user context, Mermaid docs, and 7 new auth/OTP security tests (`58/58` passed in `9.71s`). |
-| Segment 06 | Enterprise RBAC and Authorization | Completed | Built centralized default-deny policy engine (`common/permissions/policy.py`), added backward-compatible `UserRoleAssignment` (`accounts.0005`), tightened resource/department/action/object RBAC across all domain views, exposed `/api/v1/auth/permissions/` matrix, wrote `PERMISSION_MATRIX.md`, and verified `64/64` tests passing (`11.73s`). |
-| Segment 07 | SaaS Platform and Subscription Management | Completed | Added configurable `SubscriptionPlan`, `OrganizationSubscription`, `SubscriptionBillingRecord` (`organizations.0002`), persisted `PlatformAuditLog` (`platform_admin.0001`), real MRR/ARR calculation (zero fake pricing), module/limit/downgrade enforcement, suspended/expired tenant blocking with `ORG_ADMIN` recovery & `SUPER_ADMIN` exceptions, live health probes, `SAAS_PLATFORM_AND_SUBSCRIPTIONS.md`, and `68/68` tests passing (`13.83s`). |
-| Segment 08 | Core Property Management System | Completed | Added centralized reservation/room state machines (`common/pms_states.py`), non-negative & capacity DB check constraints (`availability.0002`, `rooms.0003`), two-layer atomic `select_for_update` + `F()` locking, group bookings, atomic modification re-locking, automatic checkout->housekeeping turnover task handoff, Guest ID document masking, `CORE_PMS_LIFECYCLE.md`, and `72/72` tests passing (`14.56s`). |
-| Segment 09 | Unified Billing and Financial Architecture | Completed | Added Decimal currency & `ROUND_HALF_UP` rounding (`common/finance/`), `DepartmentBillingService`, `DISCOUNT`/`ADJUSTMENT`/`TAX`/`TRANSPORT` sources (`billing.0003`), role-restricted `/adjustments/`, `/generate-invoice/`, `/payments/split/`, atomic row-locked charge/payment/refund services, HTTP financial immutability (`405`), Night Audit aggregation, double-entry GL CSV export with refunds/tax/discounts, `BILLING_AND_FINANCIAL_ARCHITECTURE.md`, and `78/78` tests passing (`14.86s`). |
-| Segment 10A | Restaurant POS and Kitchen Management | Completed | Split dining & kitchen models/serializers/selectors/services/views/permissions inside `apps/operations`, added property scoping & `billed_charge_event` tracking (`operations.0003`), implemented `DiningTableService`/`MenuService`/`DiningOrderService`/`KitchenService` with status state machines, multi-station KOT routing & item-to-order status rollup, duplicate-billing guards, `dining_`/`kot_` WebSocket channel authorization, and `81/81` tests passing (`16.25s`). |
-| Segment 10B | Housekeeping and Maintenance | Completed | Separated housekeeping & maintenance serializers/selectors/services/views, added property scoping & `blocks_room` tracking (`operations.0004`), enforced `HOUSEKEEPING_STATUS_TRANSITIONS`/`MAINTENANCE_STATUS_TRANSITIONS`, action-level `assign`/`claim_lost_found` RBAC, `validate_room_assignable` across reservations/frontoffice/rooms/housekeeping, maintenance->DIRTY->housekeeping handoff, and `84/84` tests passing (`17.12s`). |
-| Segment 10C | Transport, Security and Cloakroom | Completed | Split transport, security, and cloakroom serializers/selectors/services/views, added property/vendor/billing/audit fields (`operations.0005`), implemented `TransportService`/`SecurityGateService`/`CloakroomService` with dispatch/status state machines and duplicate-free folio billing, masked visitor/guest PII for non-PII-cleared roles, added `cloakroom` & `dispatch`/`manage_fleet`/`bill_folio` RBAC, `transport_`/`security_` WebSocket auth, and `86/86` tests passing (`19.60s`). |
-| Segment 10D | Inventory and Procurement | Completed | Added non-negative stock DB check constraints & `StockMovement.idempotency_key` (`operations.0006`), extracted `serializers/inventory.py`, `selectors/inventory.py`, `services/inventory.py` (`InventoryService` + `ProcurementService`), `views/inventory.py`, atomic `F()` stock updates & Goods Receipt workflow, departmental `consume` action RBAC, `inventory_` WebSocket auth, `INVENTORY_AND_PROCUREMENT.md`, and `89/89` tests passing (`20.63s`). |
-| Segment 10E | Spa, Banquets and Event Management | Completed | Added guest & `billed_charge_event` links (`operations.0007`), extracted `serializers/spa_banquets.py`, `selectors/spa_banquets.py`, `services/spa_banquets.py` (`SpaServiceManager`/`SpaAppointmentService`/`BanquetVenueService`/`BanquetEventService`), `views/spa_banquets.py`, therapist & venue conflict prevention, date/capacity validation, duplicate-safe folio billing, `spa_`/`events_` WebSocket auth, `SPA_AND_EVENTS.md`, and `91/91` tests passing (`38.36s`). |
-| Segment 10F | OTA Channels and Human Resources | Completed | Extended `OTAChannel`/`ChannelMapping` & `StaffAttendance` (`operations.0008`), extracted `channels_hr.py` serializers/selectors/views & `services/channels.py`/`hr.py`, separated external OTA adapter boundary (`501 EXTERNAL_INTEGRATION_NOT_CONFIGURED` instead of fake sync), enforced property/rate-plan mapping validation & HR attendance transitions/PII masking/reporting, deduplicated `parse_decimal`, removed unused `selectors/operations.py`, wrote `OPERATIONS_DEPENDENCIES.md`, and verified `95/95` tests passing (`42.59s`). |
-| Segment 11 | Real-Time Communication and Event Architecture | Completed | Upgraded `OperationalEvent` transactional outbox (`operations.0009`), added `Organization` row lock sequence allocation (`has_select_for_update`), idempotency, recursive PII/secret redaction, retry/dead-letter tracking, Celery tenant-scoped outbox/KPI tasks (`apps/operations/tasks.py`), room status & frontoffice/executive event emission, multi-mode WS auth (`Cookie`/`Bearer`/`Subprotocol`/query-policy + `token_version` revocation), origin validation (`AllowedHostsOriginValidator`), production Redis/Celery safeguards, generalized `/api/v1/events/replay/` & `/api/v1/events/ack/`, `REALTIME_AND_EVENT_ARCHITECTURE.md`, and `101/101` tests passing (`27.77s`). |
-| Segment 12 | Corporate Governance, Shareholders, Pricing and Loyalty | Completed | Added `ShareholderProfile.authorized_properties` & DB check constraints (`corporate.0003`, `pricing.0002`, `loyalty.0002`), separated selectors/services/serializers/views across `corporate`, `pricing`, and `loyalty`, unified canonical Occupancy/ADR/RevPAR/RevenueMix formulas (fixing `POSTED` `ChargeEvent` & `PaymentRefund` filters, removing fake `0.42` GOPPAR & fake pricing pace strings), added deterministic rule priority/conflict resolution, strict shareholder perimeter & certified-only downloads, loyalty validations & empty states, `CORPORATE_PRICING_LOYALTY.md`, and verified `105/105` tests passing (`26.75s`). |
-| Segment 13 | API Standardization and Frontend Integration | Completed | Built `common/openapi.py` (`CookieOrBearerJWTAuthenticationScheme` + `HMOSAutoSchema` domain tags, `X-Tenant-ID`/`X-Property-ID` parameters, unique operationIds, APIView defaults), annotated path parameters & `SerializerMethodField` return types across views/serializers, standardized DRF ISO-8601 & Spectacular settings, regenerated `schema.yml` (`0` errors, `3` enum-name notices across `264` paths), updated `FRONTEND_CONNECTION_GUIDE.md` & generated `API_STANDARDIZATION_AND_FRONTEND_CONTRACTS.md`, added `tests/test_api_contracts_and_schema.py`, and verified `109/109` tests passing (`29.79s`). |
-| Segment 14 | Final Security Audit, Testing and Production Readiness | Completed | Hardened mass-assignment (`Property`, `GuestProfile`, `Room`), configured DRF `AnonRateThrottle`/`UserRateThrottle`/`ScopedRateThrottle`, added `validate_uploaded_file`, switched `Dockerfile` to Daphne ASGI & added `docker-compose.yml` + `/api/v1/ready/`, completed all 12 final documentation deliverables, and verified `113/113` tests passing (`0` errors in `check`/`makemigrations`/`schema.yml`). Staging PostgreSQL/Redis integration & CVE scan remain gated pre-go-live. |
+| Segment     | Title                                                   | Status    | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ----------- | ------------------------------------------------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Segment 00  | Global Instructions & Progress Setup                    | Completed | Created `AGENTS.md` and `docs/PROJECT_PROGRESS.md`; validated baseline Django checks and migrations.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| Segment 01  | Complete Codebase Audit                                 | Completed | Audited full codebase, DB schema (64 models), API routes, dependencies, security/IDOR risks, and baseline tests (`43/43` passed). Created 6 audit deliverables.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Segment 02  | Project Structure & Modular Architecture                | Completed | Modularized `apps/operations` internally, extracted serializers/selectors across 9 apps, added `api/v1/` and `common/` modules, created target architecture & restructuring plan (`43/43` passed).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Segment 03  | Core Infrastructure & Database Architecture             | Completed | Added `env.py`, `testing.py`, `common/logging.py`, `common/auditing/`, exception/validator/base-model improvements, safe DB constraints/indexes & migrations (`billing`, `payments`, `reservations`), query optimizations, and ERD/migration/core infra docs (`43/43` passed in `6.76s`).                                                                                                                                                                                                                                                                                                                                                                                              |
+| Segment 04  | Multi-Tenancy and Property Isolation                    | Completed | Strengthened JWT/cookie `TenantContextMiddleware` with `ContextVar` org+property scoping, added `User.assigned_properties` (`accounts.0003`), created `access.py`/`cache.py`/`tasks.py`/`common.storage`, fixed WebSocket UUID auth & view/serializer IDORs, wrote `MULTI_TENANCY_AND_ISOLATION.md` & `tests/test_property_isolation.py` (`51/51` passed in `7.06s`).                                                                                                                                                                                                                                                                                                                  |
+| Segment 05  | Authentication and User Management                      | Completed | Enabled JWT refresh rotation + blacklisting, `token_version` session revocation, cookie CSRF double-submit + CORS headers, OTP password reset, password policy enforcement, no-secret SMS logging, enriched frontend user context, Mermaid docs, and 7 new auth/OTP security tests (`58/58` passed in `9.71s`).                                                                                                                                                                                                                                                                                                                                                                        |
+| Segment 06  | Enterprise RBAC and Authorization                       | Completed | Built centralized default-deny policy engine (`common/permissions/policy.py`), added backward-compatible `UserRoleAssignment` (`accounts.0005`), tightened resource/department/action/object RBAC across all domain views, exposed `/api/v1/auth/permissions/` matrix, wrote `PERMISSION_MATRIX.md`, and verified `64/64` tests passing (`11.73s`).                                                                                                                                                                                                                                                                                                                                    |
+| Segment 07  | SaaS Platform and Subscription Management               | Completed | Added configurable `SubscriptionPlan`, `OrganizationSubscription`, `SubscriptionBillingRecord` (`organizations.0002`), persisted `PlatformAuditLog` (`platform_admin.0001`), real MRR/ARR calculation (zero fake pricing), module/limit/downgrade enforcement, suspended/expired tenant blocking with `ORG_ADMIN` recovery & `SUPER_ADMIN` exceptions, live health probes, `SAAS_PLATFORM_AND_SUBSCRIPTIONS.md`, and `68/68` tests passing (`13.83s`).                                                                                                                                                                                                                                 |
+| Segment 08  | Core Property Management System                         | Completed | Added centralized reservation/room state machines (`common/pms_states.py`), non-negative & capacity DB check constraints (`availability.0002`, `rooms.0003`), two-layer atomic `select_for_update` + `F()` locking, group bookings, atomic modification re-locking, automatic checkout->housekeeping turnover task handoff, Guest ID document masking, `CORE_PMS_LIFECYCLE.md`, and `72/72` tests passing (`14.56s`).                                                                                                                                                                                                                                                                  |
+| Segment 09  | Unified Billing and Financial Architecture              | Completed | Added Decimal currency & `ROUND_HALF_UP` rounding (`common/finance/`), `DepartmentBillingService`, `DISCOUNT`/`ADJUSTMENT`/`TAX`/`TRANSPORT` sources (`billing.0003`), role-restricted `/adjustments/`, `/generate-invoice/`, `/payments/split/`, atomic row-locked charge/payment/refund services, HTTP financial immutability (`405`), Night Audit aggregation, double-entry GL CSV export with refunds/tax/discounts, `BILLING_AND_FINANCIAL_ARCHITECTURE.md`, and `78/78` tests passing (`14.86s`).                                                                                                                                                                                |
+| Segment 10A | Restaurant POS and Kitchen Management                   | Completed | Split dining & kitchen models/serializers/selectors/services/views/permissions inside `apps/operations`, added property scoping & `billed_charge_event` tracking (`operations.0003`), implemented `DiningTableService`/`MenuService`/`DiningOrderService`/`KitchenService` with status state machines, multi-station KOT routing & item-to-order status rollup, duplicate-billing guards, `dining_`/`kot_` WebSocket channel authorization, and `81/81` tests passing (`16.25s`).                                                                                                                                                                                                      |
+| Segment 10B | Housekeeping and Maintenance                            | Completed | Separated housekeeping & maintenance serializers/selectors/services/views, added property scoping & `blocks_room` tracking (`operations.0004`), enforced `HOUSEKEEPING_STATUS_TRANSITIONS`/`MAINTENANCE_STATUS_TRANSITIONS`, action-level `assign`/`claim_lost_found` RBAC, `validate_room_assignable` across reservations/frontoffice/rooms/housekeeping, maintenance->DIRTY->housekeeping handoff, and `84/84` tests passing (`17.12s`).                                                                                                                                                                                                                                             |
+| Segment 10C | Transport, Security and Cloakroom                       | Completed | Split transport, security, and cloakroom serializers/selectors/services/views, added property/vendor/billing/audit fields (`operations.0005`), implemented `TransportService`/`SecurityGateService`/`CloakroomService` with dispatch/status state machines and duplicate-free folio billing, masked visitor/guest PII for non-PII-cleared roles, added `cloakroom` & `dispatch`/`manage_fleet`/`bill_folio` RBAC, `transport_`/`security_` WebSocket auth, and `86/86` tests passing (`19.60s`).                                                                                                                                                                                       |
+| Segment 10D | Inventory and Procurement                               | Completed | Added non-negative stock DB check constraints & `StockMovement.idempotency_key` (`operations.0006`), extracted `serializers/inventory.py`, `selectors/inventory.py`, `services/inventory.py` (`InventoryService` + `ProcurementService`), `views/inventory.py`, atomic `F()` stock updates & Goods Receipt workflow, departmental `consume` action RBAC, `inventory_` WebSocket auth, `INVENTORY_AND_PROCUREMENT.md`, and `89/89` tests passing (`20.63s`).                                                                                                                                                                                                                            |
+| Segment 10E | Spa, Banquets and Event Management                      | Completed | Added guest & `billed_charge_event` links (`operations.0007`), extracted `serializers/spa_banquets.py`, `selectors/spa_banquets.py`, `services/spa_banquets.py` (`SpaServiceManager`/`SpaAppointmentService`/`BanquetVenueService`/`BanquetEventService`), `views/spa_banquets.py`, therapist & venue conflict prevention, date/capacity validation, duplicate-safe folio billing, `spa_`/`events_` WebSocket auth, `SPA_AND_EVENTS.md`, and `91/91` tests passing (`38.36s`).                                                                                                                                                                                                         |
+| Segment 10F | OTA Channels and Human Resources                        | Completed | Extended `OTAChannel`/`ChannelMapping` & `StaffAttendance` (`operations.0008`), extracted `channels_hr.py` serializers/selectors/views & `services/channels.py`/`hr.py`, separated external OTA adapter boundary (`501 EXTERNAL_INTEGRATION_NOT_CONFIGURED` instead of fake sync), enforced property/rate-plan mapping validation & HR attendance transitions/PII masking/reporting, deduplicated `parse_decimal`, removed unused `selectors/operations.py`, wrote `OPERATIONS_DEPENDENCIES.md`, and verified `95/95` tests passing (`42.59s`).                                                                                                                                        |
+| Segment 11  | Real-Time Communication and Event Architecture          | Completed | Upgraded `OperationalEvent` transactional outbox (`operations.0009`), added `Organization` row lock sequence allocation (`has_select_for_update`), idempotency, recursive PII/secret redaction, retry/dead-letter tracking, Celery tenant-scoped outbox/KPI tasks (`apps/operations/tasks.py`), room status & frontoffice/executive event emission, multi-mode WS auth (`Cookie`/`Bearer`/`Subprotocol`/query-policy + `token_version` revocation), origin validation (`AllowedHostsOriginValidator`), production Redis/Celery safeguards, generalized `/api/v1/events/replay/` & `/api/v1/events/ack/`, `REALTIME_AND_EVENT_ARCHITECTURE.md`, and `101/101` tests passing (`27.77s`). |
+| Segment 12  | Corporate Governance, Shareholders, Pricing and Loyalty | Completed | Added `ShareholderProfile.authorized_properties` & DB check constraints (`corporate.0003`, `pricing.0002`, `loyalty.0002`), separated selectors/services/serializers/views across `corporate`, `pricing`, and `loyalty`, unified canonical Occupancy/ADR/RevPAR/RevenueMix formulas (fixing `POSTED` `ChargeEvent` & `PaymentRefund` filters, removing fake `0.42` GOPPAR & fake pricing pace strings), added deterministic rule priority/conflict resolution, strict shareholder perimeter & certified-only downloads, loyalty validations & empty states, `CORPORATE_PRICING_LOYALTY.md`, and verified `105/105` tests passing (`26.75s`).                                           |
+| Segment 13  | API Standardization and Frontend Integration            | Completed | Built `common/openapi.py` (`CookieOrBearerJWTAuthenticationScheme` + `HMOSAutoSchema` domain tags, `X-Tenant-ID`/`X-Property-ID` parameters, unique operationIds, APIView defaults), annotated path parameters & `SerializerMethodField` return types across views/serializers, standardized DRF ISO-8601 & Spectacular settings, regenerated `schema.yml` (`0` errors, `3` enum-name notices across `264` paths), updated `FRONTEND_CONNECTION_GUIDE.md` & generated `API_STANDARDIZATION_AND_FRONTEND_CONTRACTS.md`, added `tests/test_api_contracts_and_schema.py`, and verified `109/109` tests passing (`29.79s`).                                                                |
+| Segment 14  | Final Security Audit, Testing and Production Readiness  | Completed | Hardened mass-assignment (`Property`, `GuestProfile`, `Room`), configured DRF `AnonRateThrottle`/`UserRateThrottle`/`ScopedRateThrottle`, added `validate_uploaded_file`, switched `Dockerfile` to Daphne ASGI & added `docker-compose.yml` + `/api/v1/ready/`, completed all 12 final documentation deliverables, and verified `113/113` tests passing (`0` errors in `check`/`makemigrations`/`schema.yml`). Staging PostgreSQL/Redis integration & CVE scan remain gated pre-go-live.                                                                                                                                                                                               |
 
 ---
 
 ## Segment Logs
 
 ### Segment 00 — Global Instructions & Progress Setup
+
 - **Date**: 2026-12-09
 - **Summary**:
   - Established permanent project governance rules and Segment Completion Protocol in `AGENTS.md`.
@@ -50,6 +51,7 @@ This document tracks the segment-by-segment restructuring and improvement of the
 ---
 
 ### Segment 01 — Complete Codebase Audit
+
 - **Date**: 2026-12-09
 - **Summary**:
   - Inspected full repository structure, 15 `apps.*` packages, `common/`, `config/`, 64 database models, migrations, API routes, WebSocket consumers, Celery config, and 7 pytest test files.
@@ -76,6 +78,7 @@ This document tracks the segment-by-segment restructuring and improvement of the
 ---
 
 ### Segment 02 — Project Structure and Modular Architecture
+
 - **Date**: 2026-12-09
 - **Summary**:
   - Defined logical target architecture (`docs/architecture/TARGET_ARCHITECTURE.md`) and phased restructuring plan (`docs/architecture/RESTRUCTURING_PLAN.md`) distinguishing safe structural changes from risky physical cross-app model moves.
@@ -105,6 +108,7 @@ This document tracks the segment-by-segment restructuring and improvement of the
 ---
 
 ### Segment 03 — Core Infrastructure and Database Architecture
+
 - **Date**: 2026-12-09
 - **Summary**:
   - Separated Django settings into `base.py`, `development.py`, `testing.py`, and `production.py` with centralized environment validation (`config/settings/env.py`) and deploy checks (`hmos.W001–W003`).
@@ -140,6 +144,7 @@ This document tracks the segment-by-segment restructuring and improvement of the
 ---
 
 ### Segment 04 — Multi-Tenancy and Property Isolation
+
 - **Date**: 2026-12-09
 - **Summary**:
   - Strengthened `TenantContextMiddleware` (`common/tenancy/middleware.py`) to resolve JWT (`Bearer` and `access_token` cookie) users before DRF dispatch, restrict exemptions to public auth/health/schema routes, reject cross-tenant/cross-property `X-Tenant-ID` and `X-Property-ID` spoofing with audited `403` responses, fail closed for SuperAdmins without an active tenant, and audit SuperAdmin cross-tenant access.
@@ -176,6 +181,7 @@ This document tracks the segment-by-segment restructuring and improvement of the
 ---
 
 ### Segment 05 — Authentication and User Management
+
 - **Date**: 2026-12-09
 - **Summary**:
   - Enabled SimpleJWT `token_blacklist` (`BLACKLIST_AFTER_ROTATION = True`, `ROTATE_REFRESH_TOKENS = True`), `User.token_version` claim validation, and `revoke_user_tokens()` for deterministic session revocation across logout (`logout_all`), password change, password reset, and user deactivation.
@@ -206,6 +212,7 @@ This document tracks the segment-by-segment restructuring and improvement of the
 ---
 
 ### Segment 06 — Enterprise RBAC and Authorization
+
 - **Date**: 2026-12-09
 - **Summary**:
   - Audited existing permission classes and replaced coarse `IsPropertyStaffOrAdmin` guards with resource-, department-, action-, and object-scoped permissions driven by a single default-deny policy engine (`common/permissions/policy.py`).
@@ -235,6 +242,7 @@ This document tracks the segment-by-segment restructuring and improvement of the
 ---
 
 ### Segment 07 — SaaS Platform and Subscription Management
+
 - **Date**: 2026-12-09
 - **Summary**:
   - Created configurable database-backed subscription architecture in `apps/organizations/` (`SubscriptionPlan`, `OrganizationSubscription`, `SubscriptionBillingRecord`, migration `organizations.0002`) without hardcoding commercial pricing or arbitrary limits.
@@ -267,6 +275,7 @@ This document tracks the segment-by-segment restructuring and improvement of the
 ---
 
 ### Segment 08 — Core Property Management System
+
 - **Date**: 2026-12-09
 - **Summary**:
   - Centralized reservation & room status state machines (`common/pms_states.py`) enforcing `Reservation.clean()` transitions and blocking illegal direct room transitions (such as `OCCUPIED -> AVAILABLE` bypassing checkout) in `RoomViewSet.status_transition`.
@@ -299,6 +308,7 @@ This document tracks the segment-by-segment restructuring and improvement of the
 ---
 
 ### Segment 09 — Unified Billing and Financial Architecture
+
 - **Date**: 2026-12-09
 - **Summary**:
   - Defined explicit Decimal monetary calculation and `ROUND_HALF_UP` currency quantization policy (`common/finance/__init__.py`) covering standard 2-decimal (`USD`, `EUR`, `GBP`, `INR`), zero-decimal (`JPY`, `KRW`, `VND`), and three-decimal (`BHD`, `JOD`, `KWD`, `OMR`, `TND`) currencies.
@@ -329,6 +339,7 @@ This document tracks the segment-by-segment restructuring and improvement of the
 ---
 
 ### Segment 10A — Restaurant POS and Kitchen Management
+
 - **Date**: 2026-12-09
 - **Summary**:
   - Separated dining (`apps/operations/models/dining.py`) and kitchen (`apps/operations/models/kitchen.py`) models while preserving `app_label='operations'`, table identities, and existing migrations, and added nullable `property` scoping FKs plus `billed_charge_event`, `payment_method`, and `billed_at` fields on `DiningOrder` (`operations.0003`).
@@ -368,6 +379,7 @@ This document tracks the segment-by-segment restructuring and improvement of the
 ---
 
 ### Segment 10B — Housekeeping and Maintenance
+
 - **Date**: 2026-12-09
 - **Summary**:
   - Added nullable `property` FKs on `HousekeepingTaskType`, `HousekeepingTask`, `LostAndFoundItem`, and `MaintenanceCategory`, plus `blocks_room` and `room_status_before` on `MaintenanceTicket` (`operations.0004`), enabling property-level isolation across housekeeping, lost-and-found, and maintenance workflows.
@@ -403,6 +415,7 @@ This document tracks the segment-by-segment restructuring and improvement of the
 ---
 
 ### Segment 10C — Transport, Security and Cloakroom
+
 - **Date**: 2026-12-09
 - **Summary**:
   - Extended `TransportVehicle` and `Driver` with nullable `property`, `vendor_user`, and `vendor_name`, `TransportTrip` with `vendor_name`, `billed_charge_event`, and `billed_at`, `SecurityGateLog` with `visitor_phone`, `id_verified`, `notes`, `logged_by`, and `exited_by`, and `CloakroomTicket` with `received_by`, `released_by`, and `notes` (`operations.0005`).
@@ -438,6 +451,7 @@ This document tracks the segment-by-segment restructuring and improvement of the
 ---
 
 ### Segment 10D — Inventory and Procurement
+
 - **Date**: 2026-12-09
 - **Summary**:
   - Added DB check constraints (`stock_item_nonneg_stock`, `stock_item_nonneg_reorder`) on `StockItem`, `property` + `idempotency_key` + `unique_stock_movement_idempotency` on `StockMovement`, `property` on `StockCategory`, and `supplier_contact` + `received_by` on `PurchaseOrder` (`operations.0006`).
@@ -472,6 +486,7 @@ This document tracks the segment-by-segment restructuring and improvement of the
 ---
 
 ### Segment 10E — Spa, Banquets and Event Management
+
 - **Date**: 2026-12-09
 - **Summary**:
   - Extended `SpaService` (`is_active`), `SpaAppointment` (`guest` FK, `billed_charge_event`, `billed_at`, `notes`), `BanquetVenue` (`is_active`), and `BanquetEvent` (`billed_charge_event`, `billed_at`, `notes`) via additive migration `operations.0007`.
@@ -505,6 +520,7 @@ This document tracks the segment-by-segment restructuring and improvement of the
 ---
 
 ### Segment 10F — OTA Channels and Human Resources
+
 - **Date**: 2026-12-09
 - **Summary**:
   - Extended `OTAChannel` (`status` config states, `provider_code`, `is_enabled`, `configuration_notes`), `ChannelMapping` (`property` FK, `pms_rate_plan_id`, `ota_rate_code`), and `StaffAttendance` (`attendance_date`, `clock_out_time`, `notes`, indexes) via additive migration `operations.0008`.
@@ -545,6 +561,7 @@ This document tracks the segment-by-segment restructuring and improvement of the
 ---
 
 ### Segment 11 — Real-Time Communication and Event Architecture
+
 - **Date**: 2026-12-09
 - **Summary**:
   - Audited and strengthened Daphne/ASGI, Django Channels, Redis, and Celery settings (`config/asgi.py`, `config/settings/base.py`, `production.py`, `testing.py`, `env.py`): added `AllowedHostsOriginValidator` around WebSockets, configured production `RedisCache` + `RedisChannelLayer` with fail-fast `REDIS_URL` validation (`ImproperlyConfigured` if non-Redis), `CELERY_TASK_ACKS_LATE` / `CELERY_TASK_REJECT_ON_WORKER_LOST`, `WS_ALLOW_QUERY_TOKEN` toggle (default `False` in production), and extended `validate_production_environment` to warn on in-memory channel layers, `LocMemCache`, loopback Redis/Celery brokers, or eager Celery execution.
@@ -581,6 +598,7 @@ This document tracks the segment-by-segment restructuring and improvement of the
 ---
 
 ### Segment 12 — Corporate Governance, Shareholders, Pricing and Loyalty
+
 - **Date**: 2026-12-09
 - **Summary**:
   - Restructured `apps/corporate`, `apps/pricing`, and `apps/loyalty` into clean `models.py` / `selectors.py` / `services.py` / `serializers.py` / `views.py` layers while preserving all existing API routes (`/api/v1/corporate/`, `/api/v1/executive/`, `/api/v1/shareholder/`, `/api/v1/pricing/`, `/api/v1/loyalty/`).
@@ -619,6 +637,7 @@ This document tracks the segment-by-segment restructuring and improvement of the
 ---
 
 ### Segment 13 — API Standardization and Frontend Integration
+
 - **Date**: 2026-12-09
 - **Summary**:
   - Audited all `/api/v1/` endpoints, serializers, error envelopes (`common/exceptions/handler.py`), pagination (`common/pagination/standard.py`), and `drf-spectacular` schema generation (resolving all `72` unique OpenAPI schema errors down to `0`).
@@ -651,6 +670,7 @@ This document tracks the segment-by-segment restructuring and improvement of the
 ---
 
 ### Segment 14 — Final Security Audit, Testing and Production Readiness
+
 - **Date**: 2026-12-09
 - **Summary**:
   - Conducted final security hardening across API mass-assignment vectors (`PropertySerializer`/`PropertyViewSet.perform_update`, `GuestProfileSerializer`/`GuestProfileViewSet.perform_update`, `RoomViewSet.perform_update`), configured DRF rate limiting (`AnonRateThrottle`, `UserRateThrottle`, `ScopedRateThrottle` for `auth_otp` and `auth_login`), and added strict upload validation (`validate_uploaded_file` in `common/storage/__init__.py`).
@@ -691,3 +711,76 @@ This document tracks the segment-by-segment restructuring and improvement of the
   - External `pip-audit`/container CVE scan requires networked CI/staging environment.
   - Production secrets/hosts must replace dev `.env` placeholders prior to production launch.
 - **Next Action**: All Segments 01–14 complete. Ready for staging PostgreSQL/Redis verification and user review.
+
+---
+
+### Post-Segment Update — Live Room Availability Search & Default Last-Added Room
+
+- **Date**: 2026-12-13
+- **Summary**:
+  - Added nullable `Room.created_at` (`apps/rooms/models.py`, migration `apps/rooms/migrations/0004_room_created_at.py`) to track room creation order without breaking existing records.
+  - Updated `AvailabilityService.check_availability` (`apps/availability/services.py`) so read-only availability searches fall back to active non-out-of-service room counts when `RoomAvailability` rows have not yet been initialized for future dates (preserving zero DB writes on `GET`).
+  - Added `AvailabilityService.get_eligible_rooms_and_default` and updated `AvailabilitySearchView` + `AvailabilitySearchResponseSerializer` (`apps/availability/views.py`, `apps/availability/serializers.py`) to return `available_rooms`, `default_room_id`, and `default_room`—strictly defaulting to the last added room **only if** it is active, `AVAILABLE`, unblocked by maintenance, and conflict-free for the requested dates (otherwise `null`).
+  - Added coverage in `tests/test_reservations.py` (`test_availability_search_uninitialized_dates_and_default_last_added_room`) and regenerated `schema.yml`.
+
+---
+
+### Post-Segment Update — Maintenance Ticket `urgent` Priority & Payload Compatibility
+
+- **Date**: 2026-12-14
+- **Summary**:
+  - Added `('urgent', 'Urgent')` to `MaintenanceTicket.PRIORITY_CHOICES` (`apps/operations/models/maintenance.py`, migration `apps/operations/migrations/0010_alter_maintenanceticket_priority.py`).
+  - Added `MaintenanceService._normalize_priority` (`apps/operations/services/maintenance.py`), supporting `'urgent'` and `'normal'` -> `'medium'`, `location` fallback for `area`, `estimatedCost` persistence, and room-blocking for `'urgent'` tickets when a room is linked.
+  - Exposed `estimatedCost` in `serialize_maintenance_ticket` (`apps/operations/serializers/maintenance.py`) and added regression test `test_maintenance_urgent_priority_and_frontend_payload_compatibility` in `tests/test_housekeeping_and_maintenance.py`.
+
+---
+
+### Post-Segment Update — Dynamic Cloakroom Sections & Numbered Slots
+
+- **Date**: 2026-12-14
+- **Summary**:
+  - Added `CloakroomSection` and `CloakroomSlot` models with property-scoped uniqueness constraints and linked nullable `CloakroomTicket.slot` (`apps/operations/models/security.py`, migration `apps/operations/migrations/0011_cloakroomsection_cloakroomslot_cloakroomticket_slot_and_more.py`).
+  - Added `serialize_cloakroom_slot` and `serialize_cloakroom_section` with active stored ticket info & PII masking, and added `slotId` to `serialize_cloakroom_ticket` (`apps/operations/serializers/security_cloakroom.py`).
+  - Added `get_cloakroom_sections_for_user` (`apps/operations/selectors/security_cloakroom.py`) with prefetched slot/ticket loading.
+  - Added `CloakroomSectionService` (`create_section` with bulk slot generation `f"{code}-{n:02d}"`, `delete_section`, `create_slot`, `update_slot_status`, `delete_slot`) and updated `CloakroomService.issue_ticket`/`release_ticket` to atomically lock, occupy, and release linked slots (`apps/operations/services/security_cloakroom.py`).
+  - Added `/api/v1/cloakroom/sections/`, `/api/v1/cloakroom/sections/<pk>/`, `/api/v1/cloakroom/slots/`, and `/api/v1/cloakroom/slots/<pk>/` (`apps/operations/views/security_cloakroom.py`, `apps/operations/urls.py`), regenerated `schema.yml`, and added `test_cloakroom_sections_slots_lifecycle_and_isolation` in `tests/test_transport_security_cloakroom.py`.
+
+---
+
+### Post-Segment Update — Transport Trip `POST /api/v1/transport/trips/` 500 Fix
+
+- **Date**: 2026-12-14
+- **Summary**:
+  - Fixed `AttributeError` (`'str' object has no attribute 'isoformat'`) and `None`/null-field `IntegrityError`/`TypeError` 500s in `TransportService.create_trip` (`apps/operations/services/transport.py`) and `serialize_transport_trip` (`apps/operations/serializers/transport.py`).
+  - Added `TransportService._parse_pickup_time` to parse ISO-8601 datetime, date, and `HH:MM` strings into timezone-aware `datetime` values (raising `400 ValidationError` on invalid strings), coerced nullable string/int defaults, aliased `'scheduled'`/`'pending'` status to `'requested'`, and safely handled optional `vehicleId`/`driverId` inputs.
+  - Added regression test `test_transport_trip_create_with_iso_pickup_time_and_nullable_fields` in `tests/test_transport_security_cloakroom.py`.
+
+---
+
+### Post-Segment Update — Transport Fleet CRUD, Custom Categories & Direct Trip Assignment
+
+- **Date**: 2026-12-14
+- **Summary**:
+  - Updated `TransportVehicle.category` to flexible `CharField(max_length=50, default='sedan')` and added `TransportTrip.vehicle_type_requested` (`apps/operations/models/transport.py`, migration `apps/operations/migrations/0012_transporttrip_vehicle_type_requested_and_more.py`).
+  - Updated `serialize_transport_trip` (`apps/operations/serializers/transport.py`) to include `vehiclePlate` and `vehicleTypeRequested`.
+  - Updated `TransportService` (`apps/operations/services/transport.py`) to normalize custom vehicle categories, support editing `licensePlate` (with org uniqueness check), `category`, `make`, `model`, `name`, `capacity`, `status`, and `vendorName` in `update_vehicle`, added `delete_vehicle` (blocking deletion if assigned to active trips), and updated `create_trip` to support direct `vehicleId` assignment and `vehicleTypeRequested`.
+  - Added `DELETE /api/v1/transport/vehicles/<pk>/` on `TransportVehiclesView` (`apps/operations/views/transport.py`), regenerated `schema.yml`, and added `test_transport_custom_vehicle_crud_direct_trip_assignment_and_isolation` in `tests/test_transport_security_cloakroom.py`.
+
+---
+
+### Post-Segment Update — Live Inventory Sync for Newly Added Rooms & Early Check-Out Release
+
+- **Date**: 2026-12-14
+- **Summary**:
+  - Updated `AvailabilityService.check_availability` and `AvailabilityService.ensure_availability_records` (`apps/availability/services.py`) so read-only availability searches and reservation locking account for newly added or deactivated rooms (`live_total` delta) even when `RoomAvailability` rows already exist from earlier bookings.
+  - Updated `FrontOfficeService.check_out` (`apps/frontoffice/services.py`) to release unconsumed future nights (`[max(today, check_in_date) .. check_out_date)`) back to `RoomAvailability` upon early check-out.
+  - Added regression test `test_newly_added_room_updates_sold_out_dates_and_early_checkout_releases_inventory` in `tests/test_reservations.py`.
+
+---
+
+### Post-Segment Update — Walk-In `checkInTime`, `checkOutTime`, and `autoCheckIn` Contract
+- **Date**: 2026-12-15
+- **Summary**:
+  - Added `auto_check_in` and `autoCheckIn` boolean fields to `CreateReservationRequestSerializer` (`apps/reservations/serializers.py`) so DRF preserves `autoCheckIn: true` in `validated_data`.
+  - Updated `ReservationViewSet.create` (`apps/reservations/views.py`) to refresh `reservation` after `FrontOfficeService.check_in` (and guard against re-checking-in idempotent `IN_HOUSE` replays) so `201 Created` returns `status: "IN_HOUSE"` alongside `check_in_time` and `check_out_time`.
+  - Regenerated `schema.yml` and added `test_walk_in_reservation_with_times_and_auto_check_in` in `tests/test_reservations.py`.

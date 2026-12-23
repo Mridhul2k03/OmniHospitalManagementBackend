@@ -1,0 +1,97 @@
+================================================================================
+OMNI HMOS — PROPERTY & ROOM CATEGORY (ROOM TYPE) BACKEND CONTRACT & FIX NOTE
+================================================================================
+Note: All JSON payloads below are illustrative documentation examples.
+
+--------------------------------------------------------------------------------
+1. WHY POST /api/v1/rooms/types/ FAILED WITH 403 PERMISSION_DENIED
+--------------------------------------------------------------------------------
+- Payload sent:
+  {"name": "...", "base_price": 300, "max_occupancy": 2, "base_occupancy": 2, "description": "", "property": ""}
+- Every RoomType (`rooms.RoomType`) and Room (`rooms.Room`) requires a parent `Property` (`properties.Property`).
+- After fresh tenant registration (`POST /api/v1/auth/register/`), an Organization starts with 0 properties (no fake/sample properties are pre-seeded).
+- Previously, when `property` was `""` (empty) and the Organization had 0 properties, `RoomTypeViewSet.perform_create()` raised `403 PERMISSION_DENIED` ("An authorized property is required to create a room type.").
+
+--------------------------------------------------------------------------------
+2. UPDATED BACKEND BEHAVIOR (apps/rooms/views.py & serializers.py)
+--------------------------------------------------------------------------------
+- When `property` is passed as `""` or omitted on `POST /api/v1/rooms/types/` or `POST /api/v1/rooms/`:
+  1. If the user has at least one accessible active Property (or valid `X-Property-ID` header), the backend auto-resolves that Property and returns `201 Created`.
+  2. If the Organization has **0 properties created yet**, the backend now returns **`400 VALIDATION_ERROR`** instead of `403 PERMISSION_DENIED`:
+     {
+       "success": false,
+       "error": {
+         "code": "VALIDATION_ERROR",
+         "message": "property: No active property exists for organization '...'. Create a property first before creating a room type.",
+         "details": {
+           "property": ["No active property exists for organization '...'. Create a property first before creating a room type."]
+         }
+       }
+     }
+  3. If the Organization HAS properties, but the user is unauthorized (e.g., restricted `assigned_properties` or unauthorized `X-Property-ID`), the backend still enforces `403 PERMISSION_DENIED`.
+- `RoomTypeSerializer` also validates `base_price >= 0` and `max_occupancy >= base_occupancy` cleanly with `400 VALIDATION_ERROR`.
+
+--------------------------------------------------------------------------------
+3. REQUIRED SETUP SEQUENCE & API CONTRACTS
+--------------------------------------------------------------------------------
+
+STEP A — Create at least one Property first (for fresh Organizations)
+Endpoint: POST /api/v1/properties/
+Required fields:
+- name (string)
+- code (slug, unique per organization, e.g. "grand-nyc")
+- address (string)
+- city (string)
+- state (string)
+- country (string, default "US")
+- postal_code (string)
+- contact_email (email)
+- contact_phone (string)
+
+Example Request:
+{
+  "name": "Example Property",
+  "code": "example-prop-1",
+  "property_type": "HOTEL",
+  "address": "100 Main Street",
+  "city": "New York",
+  "state": "NY",
+  "country": "US",
+  "postal_code": "10001",
+  "contact_email": "frontdesk@example.com",
+  "contact_phone": "+12125550100",
+  "currency": "USD"
+}
+
+After creating a property:
+- Store/refresh `accessible_properties` (or `GET /api/v1/properties/`) and optionally send `X-Property-ID: <property_uuid>`.
+
+STEP B — Create Room Category (Room Type)
+Endpoint: POST /api/v1/rooms/types/
+Example Request:
+{
+  "property": "<property_uuid>",   // Optional if organization already has an active property; omit or pass UUID instead of ""
+  "name": "Deluxe King",
+  "base_price": "300.00",
+  "base_occupancy": 2,
+  "max_occupancy": 2,
+  "description": "King bed category"
+}
+
+STEP C — Create Room
+Endpoint: POST /api/v1/rooms/
+Example Request:
+{
+  "property": "<property_uuid>",
+  "room_type": "<room_type_uuid>",
+  "room_number": "101",
+  "status": "AVAILABLE"
+}
+
+--------------------------------------------------------------------------------
+4. FRONTEND CHECKLIST FOR REACT (.tsx)
+--------------------------------------------------------------------------------
+1. Fetch `GET /api/v1/properties/` (or read `accessible_properties` from `/api/v1/auth/me/`).
+2. If properties list is empty (`length === 0`), show an onboarding prompt directing the admin to Create Property (`/api/v1/properties/`) before creating Room Categories or Rooms.
+3. In Room Type / Room forms, auto-select the active property UUID (or omit `property` instead of sending `property: ""`), and display `error.message` / `error.details.property` cleanly on `400 VALIDATION_ERROR`.
+================================================================================

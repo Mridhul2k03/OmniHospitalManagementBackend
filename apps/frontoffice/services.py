@@ -5,9 +5,11 @@ Enforces centralized PMS state transitions, row locking, and housekeeping handof
 from datetime import datetime, timezone
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
+from django.utils import timezone as dj_timezone
 from rest_framework.exceptions import ValidationError
 from common.pms_states import validate_reservation_transition, validate_room_transition, validate_room_assignable
 from .models import StayLog
+from apps.availability.services import AvailabilityService
 from apps.billing.services import FolioService
 from apps.reservations.models import Reservation
 from apps.rooms.models import Room
@@ -193,6 +195,19 @@ class FrontOfficeService:
 
             reservation.status = 'CHECKED_OUT'
             reservation.save(update_fields=['status', 'updated_at'])
+
+            release_start = max(dj_timezone.localdate(), reservation.check_in_date)
+            if release_start < reservation.check_out_date:
+                from collections import Counter
+                rt_counts = Counter(reservation.reservation_rooms.values_list('room_type_id', flat=True))
+                for rt_id, cnt in rt_counts.items():
+                    AvailabilityService.release_inventory(
+                        reservation.property_id,
+                        rt_id,
+                        release_start,
+                        reservation.check_out_date,
+                        requested_count=cnt,
+                    )
 
             if room:
                 validate_room_transition(room.status, 'DIRTY')

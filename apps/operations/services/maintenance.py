@@ -41,6 +41,17 @@ class MaintenanceService:
 
     VALID_STATUSES = {c[0] for c in MaintenanceTicket.STATUS_CHOICES}
     VALID_PRIORITIES = {c[0] for c in MaintenanceTicket.PRIORITY_CHOICES}
+    PRIORITY_ALIASES = {
+        'normal': 'medium',
+    }
+
+    @classmethod
+    def _normalize_priority(cls, raw_priority, default='medium') -> str:
+        val = str(raw_priority if raw_priority is not None else default).strip().lower()
+        val = cls.PRIORITY_ALIASES.get(val, val)
+        if val not in cls.VALID_PRIORITIES:
+            raise ValidationError(f"Unsupported maintenance priority '{raw_priority}'.")
+        return val
 
     @classmethod
     def _validate_technician(cls, organization, property_obj, technician_id):
@@ -98,9 +109,7 @@ class MaintenanceService:
         if not prop:
             raise ValidationError("No authorized property found for organization.")
 
-        priority = str(data.get("priority", "medium")).lower()
-        if priority not in cls.VALID_PRIORITIES:
-            raise ValidationError(f"Unsupported maintenance priority '{priority}'.")
+        priority = cls._normalize_priority(data.get("priority", "medium"))
 
         cat_code = (data.get("category") or "general").lower()[:32]
         category, _ = MaintenanceCategory.objects.get_or_create(
@@ -124,23 +133,34 @@ class MaintenanceService:
 
         explicit_block = data.get("blockRoom")
         if explicit_block is None:
-            blocks_room = bool(room is not None and priority in ('critical', 'emergency') and room.status != 'OCCUPIED')
+            blocks_room = bool(room is not None and priority in ('urgent', 'critical', 'emergency') and room.status != 'OCCUPIED')
         else:
             blocks_room = bool(explicit_block)
             if blocks_room and not room:
                 raise ValidationError("blockRoom=True requires an associated roomId or roomNumber.")
 
+        estimated_cost = None
+        if data.get("estimatedCost") is not None and str(data.get("estimatedCost")).strip() != "":
+            try:
+                estimated_cost = Decimal(str(data["estimatedCost"]))
+                if estimated_cost < Decimal("0.00"):
+                    raise ValidationError("estimatedCost cannot be negative.")
+            except (InvalidOperation, ValueError, TypeError):
+                raise ValidationError("Invalid estimatedCost decimal format.")
+
+        area_val = data.get("area") or data.get("location") or (f"Room {room.room_number}" if room else "Guest Room")
         ticket = MaintenanceTicket(
             organization=organization,
             property=prop,
             room=room,
             ticket_number=f"MNT-{uuid.uuid4().hex[:6].upper()}",
-            area=data.get("area", f"Room {room.room_number}" if room else "Guest Room"),
+            area=area_val,
             title=data.get("title", "Maintenance Request"),
             description=data.get("description", ""),
             category=category,
             priority=priority,
             status="open",
+            estimated_cost=estimated_cost,
             blocks_room=blocks_room,
             reported_by=user if user and getattr(user, 'is_authenticated', False) else None,
         )
@@ -181,10 +201,7 @@ class MaintenanceService:
             locked.assigned_to = cls._validate_technician(locked.organization, locked.property, technician_id)
 
         if priority is not None:
-            prio_val = str(priority).lower()
-            if prio_val not in cls.VALID_PRIORITIES:
-                raise ValidationError(f"Unsupported maintenance priority '{priority}'.")
-            locked.priority = prio_val
+            locked.priority = cls._normalize_priority(priority)
 
         desired = str(target_status or 'in_progress').lower()
         if desired != locked.status:
@@ -233,10 +250,7 @@ class MaintenanceService:
         room = Room.objects.select_for_update().get(pk=locked.room_id) if locked.room_id else None
 
         if "priority" in data:
-            prio_val = str(data["priority"]).lower()
-            if prio_val not in cls.VALID_PRIORITIES:
-                raise ValidationError(f"Unsupported maintenance priority '{data['priority']}'.")
-            locked.priority = prio_val
+            locked.priority = cls._normalize_priority(data["priority"])
 
         if "blockRoom" in data:
             new_block = bool(data["blockRoom"])

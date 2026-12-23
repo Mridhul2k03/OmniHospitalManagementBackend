@@ -6,7 +6,7 @@ from .kitchen import KitchenService, KOTService
 from .housekeeping import HousekeepingService, LostAndFoundService
 from .maintenance import MaintenanceService
 from .transport import TransportService
-from .security_cloakroom import SecurityGateService, CloakroomService
+from .security_cloakroom import SecurityGateService, CloakroomSectionService, CloakroomService
 from .inventory import InventoryService, ProcurementService
 from .spa_banquets import (
     SpaServiceManager,
@@ -37,6 +37,7 @@ __all__ = [
     'MaintenanceService',
     'TransportService',
     'SecurityGateService',
+    'CloakroomSectionService',
     'CloakroomService',
     'InventoryService',
     'ProcurementService',

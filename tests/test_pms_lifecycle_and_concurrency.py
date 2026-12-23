@@ -221,6 +221,119 @@ class TestPMSIntegrationLifecycle:
         assert fd_res.data["id_document_number"] == "US98765432"
         assert fd_res.data["masked_id_document"] == "******5432"
 
+    def test_reservation_check_in_out_times_and_full_modify_lifecycle(self):
+        c_fd = self._client(self.front_desk)
+        today = date.today()
+        d1 = today + timedelta(days=20)
+        d2 = today + timedelta(days=22)
+
+        # 1. Omitted times default to property check_in_time / check_out_time
+        def_resp = c_fd.post("/api/v1/reservations/", {
+            "property_id": str(self.prop.id),
+            "guest_id": str(self.guest.id),
+            "room_type_id": str(self.rt_std.id),
+            "room_id": str(self.room_1.id),
+            "check_in_date": d1.strftime("%Y-%m-%d"),
+            "check_out_date": d2.strftime("%Y-%m-%d"),
+        }, format="json")
+        assert def_resp.status_code == status.HTTP_201_CREATED
+        assert def_resp.data["reservation"]["check_in_time"] == "14:00:00"
+        assert def_resp.data["reservation"]["check_out_time"] == "11:00:00"
+        r1_id = def_resp.data["reservation"]["id"]
+
+        # 2. Explicit camelCase checkInTime / checkOutTime persisted cleanly
+        d3 = today + timedelta(days=25)
+        d4 = today + timedelta(days=27)
+        cam_resp = c_fd.post("/api/v1/reservations/", {
+            "property_id": str(self.prop.id),
+            "guest_id": str(self.guest.id),
+            "room_type_id": str(self.rt_std.id),
+            "checkInDate": d3.strftime("%Y-%m-%d"),
+            "checkOutDate": d4.strftime("%Y-%m-%d"),
+            "checkInTime": "15:30:00",
+            "checkOutTime": "12:15:00",
+        }, format="json")
+        assert cam_resp.status_code == status.HTTP_201_CREATED
+        assert cam_resp.data["reservation"]["check_in_time"] == "15:30:00"
+        assert cam_resp.data["reservation"]["check_out_time"] == "12:15:00"
+        r2_id = cam_resp.data["reservation"]["id"]
+
+        # 3. Full modify (POST /modify/) updating times, category + physical unit room_id, guests, channel='ota', special_requests
+        mod_resp = c_fd.post(f"/api/v1/reservations/{r2_id}/modify/", {
+            "check_in_time": "16:00:00",
+            "check_out_time": "10:30:00",
+            "room_type_id": str(self.rt_suite.id),
+            "room_id": str(self.suite_1.id),
+            "total_adults": 3,
+            "total_children": 1,
+            "channel": "ota",
+            "special_requests": "High floor suite with early breakfast",
+        }, format="json")
+        assert mod_resp.status_code == status.HTTP_200_OK
+        r2_data = mod_resp.data["reservation"]
+        assert r2_data["check_in_time"] == "16:00:00"
+        assert r2_data["check_out_time"] == "10:30:00"
+        assert r2_data["total_adults"] == 3
+        assert r2_data["total_children"] == 1
+        assert r2_data["source"] == "OTA_BOOKING_COM"
+        assert r2_data["special_requests"] == "High floor suite with early breakfast"
+        assert Decimal(r2_data["total_amount"]) == Decimal("800.00")
+        assert r2_data["reservation_rooms"][0]["room_type"] == self.rt_suite.id
+        assert r2_data["reservation_rooms"][0]["allocated_room"] == self.suite_1.id
+
+        # 4. Omitting room_id / times via PATCH leaves allocated_room and times intact
+        patch_meta = c_fd.patch(f"/api/v1/reservations/{r2_id}/", {
+            "source": "CORPORATE",
+        }, format="json")
+        assert patch_meta.status_code == status.HTTP_200_OK
+        assert patch_meta.data["reservation"]["source"] == "CORPORATE"
+        assert patch_meta.data["reservation"]["check_in_time"] == "16:00:00"
+        assert patch_meta.data["reservation"]["reservation_rooms"][0]["allocated_room"] == self.suite_1.id
+
+        # 5. Explicit room_id=null unassigns physical room cleanly
+        unassign_resp = c_fd.patch(f"/api/v1/reservations/{r2_id}/", {"room_id": None}, format="json")
+        assert unassign_resp.status_code == status.HTTP_200_OK
+        assert unassign_resp.data["reservation"]["reservation_rooms"][0]["allocated_room"] is None
+
+        # 6. Physical room conflict on overlapping reservation rejected cleanly (400)
+        c_fd.post("/api/v1/reservations/", {
+            "property_id": str(self.prop.id),
+            "guest_id": str(self.guest.id),
+            "room_type_id": str(self.rt_std.id),
+            "room_id": str(self.room_2.id),
+            "check_in_date": d1.strftime("%Y-%m-%d"),
+            "check_out_date": d2.strftime("%Y-%m-%d"),
+        }, format="json")
+        conflict_mod = c_fd.patch(f"/api/v1/reservations/{r1_id}/", {
+            "room_id": str(self.room_2.id),
+        }, format="json")
+        assert conflict_mod.status_code == status.HTTP_400_BAD_REQUEST
+
+        # 7. Cross-property room_id assignment blocked (403) and restricted staff isolated from sibling property reservations (404)
+        prop_b = Property.objects.create(
+            organization=self.org, name="Summit Valley Lodge", code="SUM-2",
+            address="2 Valley Rd", city="Aspen", state="CO", country="US", postal_code="81611",
+            contact_email="valley@summit.example", contact_phone="+13035550202",
+        )
+        rt_b = RoomType.objects.create(
+            property=prop_b, name="Valley King", code="VAL-KNG",
+            base_occupancy=2, max_occupancy=2, base_price=Decimal("250.00"),
+        )
+        room_b = Room.objects.create(property=prop_b, room_type=rt_b, room_number="301")
+
+        cross_room_resp = c_fd.patch(f"/api/v1/reservations/{r1_id}/", {
+            "room_id": str(room_b.id),
+        }, format="json")
+        assert cross_room_resp.status_code == status.HTTP_403_FORBIDDEN
+
+        fd_prop_b = User.objects.create_user(
+            email="fd_b@summit.example", username="summit_fdb", password="Password123!",
+            organization=self.org, role="FRONT_DESK",
+        )
+        fd_prop_b.assigned_properties.add(prop_b)
+        c_fd_b = self._client(fd_prop_b)
+        assert c_fd_b.patch(f"/api/v1/reservations/{r1_id}/", {"total_adults": 2}, format="json").status_code == status.HTTP_404_NOT_FOUND
+
 
 @pytest.mark.django_db(transaction=True)
 class TestReservationConcurrencySafety:

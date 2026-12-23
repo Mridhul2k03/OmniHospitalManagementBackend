@@ -19,6 +19,8 @@ from .transport import (
 )
 from .security_cloakroom import (
     serialize_gate_log,
+    serialize_cloakroom_section,
+    serialize_cloakroom_slot,
     serialize_cloakroom_ticket,
 )
 from .inventory import (
@@ -58,6 +60,8 @@ __all__ = [
     'serialize_spa_service',
     'serialize_spa_appointment',
     'serialize_gate_log',
+    'serialize_cloakroom_section',
+    'serialize_cloakroom_slot',
     'serialize_cloakroom_ticket',
     'serialize_banquet_venue',
     'serialize_banquet_event',

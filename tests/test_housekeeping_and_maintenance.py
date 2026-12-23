@@ -355,3 +355,31 @@ class TestHousekeepingAndMaintenanceArchitecture:
         assert c_maint_b.post("/api/v1/maintenance/tickets/", {
             "propertyId": str(self.prop_a.id), "title": "Cross-property probe",
         }, format="json").status_code == status.HTTP_403_FORBIDDEN
+
+    def test_maintenance_urgent_priority_and_frontend_payload_compatibility(self):
+        c_mgr = self._client(self.manager_a)
+        res = c_mgr.post("/api/v1/maintenance/tickets/", {
+            "propertyId": str(self.prop_a.id),
+            "area": "102",
+            "location": "102",
+            "title": "issue",
+            "category": "plumbing",
+            "description": "Logged via Engineering Dispatch Board",
+            "estimatedCost": 0,
+            "priority": "urgent",
+            "status": "reported",
+        }, format="json")
+        assert res.status_code == status.HTTP_201_CREATED
+        assert res.data["priority"] == "urgent"
+        assert res.data["area"] == "102"
+        assert res.data["category"] == "plumbing"
+        assert res.data["status"] == "open"
+        assert res.data["estimatedCost"] == 0.0
+
+        # Invalid priorities are still rejected cleanly
+        bad = c_mgr.post("/api/v1/maintenance/tickets/", {
+            "propertyId": str(self.prop_a.id),
+            "title": "Bad priority",
+            "priority": "invalid_priority",
+        }, format="json")
+        assert bad.status_code == status.HTTP_400_BAD_REQUEST

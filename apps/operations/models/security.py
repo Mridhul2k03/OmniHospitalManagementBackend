@@ -30,6 +30,53 @@ class SecurityGateLog(TenantScopedModel):
         ordering = ['-created_at']
 
 
+class CloakroomSection(TenantScopedModel):
+    CATEGORY_CHOICES = [
+        ('general', 'General'),
+        ('vip', 'VIP'),
+        ('cold_storage', 'Cold Storage'),
+        ('oversized', 'Oversized'),
+    ]
+
+    property = models.ForeignKey(Property, on_delete=models.CASCADE, related_name='cloakroom_sections')
+    name = models.CharField(max_length=120)
+    code = models.CharField(max_length=20)
+    category = models.CharField(max_length=32, choices=CATEGORY_CHOICES, default='general')
+    description = models.TextField(blank=True, default='')
+
+    class Meta(TenantScopedModel.Meta):
+        ordering = ['code', 'name']
+        constraints = [
+            models.UniqueConstraint(fields=['property', 'code'], name='unique_cloakroom_section_per_property_code'),
+        ]
+
+    def __str__(self):
+        return f"{self.code} - {self.name}"
+
+
+class CloakroomSlot(TenantScopedModel):
+    STATUS_CHOICES = [
+        ('available', 'Available'),
+        ('occupied', 'Occupied'),
+        ('maintenance', 'Maintenance'),
+    ]
+
+    property = models.ForeignKey(Property, on_delete=models.CASCADE, related_name='cloakroom_slots')
+    section = models.ForeignKey(CloakroomSection, on_delete=models.CASCADE, related_name='slots')
+    slot_number = models.CharField(max_length=32)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='available', db_index=True)
+    notes = models.TextField(blank=True, default='')
+
+    class Meta(TenantScopedModel.Meta):
+        ordering = ['slot_number']
+        constraints = [
+            models.UniqueConstraint(fields=['property', 'slot_number'], name='unique_cloakroom_slot_per_property_number'),
+        ]
+
+    def __str__(self):
+        return f"{self.slot_number} ({self.status})"
+
+
 class CloakroomTicket(TenantScopedModel):
     STATUS_CHOICES = [
         ('stored', 'Stored'),
@@ -37,6 +84,7 @@ class CloakroomTicket(TenantScopedModel):
     ]
 
     property = models.ForeignKey(Property, on_delete=models.CASCADE, null=True, blank=True, related_name='cloakroom_tickets')
+    slot = models.ForeignKey(CloakroomSlot, null=True, blank=True, on_delete=models.SET_NULL, related_name='tickets')
     ticket_number = models.CharField(max_length=32, unique=True, db_index=True)
     owner_name = models.CharField(max_length=200)
     room_number = models.CharField(max_length=20, blank=True)

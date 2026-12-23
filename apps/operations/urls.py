@@ -42,6 +42,10 @@ from .views import (
     EventsFolioView,
     OperationalEventsReplayView,
     OperationalEventAckView,
+    CloakroomSectionsView,
+    CloakroomSectionDetailView,
+    CloakroomSlotsView,
+    CloakroomSlotDetailView,
     CloakroomTicketsView,
     CloakroomReleaseView,
     ChannelsListView,
@@ -151,6 +155,10 @@ events_urlpatterns = [
 ]
 
 cloakroom_urlpatterns = [
+    path('sections/', CloakroomSectionsView.as_view(), name='cloakroom-sections'),
+    path('sections/<str:pk>/', CloakroomSectionDetailView.as_view(), name='cloakroom-section-detail'),
+    path('slots/', CloakroomSlotsView.as_view(), name='cloakroom-slots'),
+    path('slots/<str:pk>/', CloakroomSlotDetailView.as_view(), name='cloakroom-slot-detail'),
     path('tickets/', CloakroomTicketsView.as_view(), name='cloakroom-tickets'),
     path('tickets/<str:pk>/', CloakroomTicketsView.as_view(), name='cloakroom-ticket-detail'),
     path('tickets/<str:pk>/release/', CloakroomReleaseView.as_view(), name='cloakroom-release'),
