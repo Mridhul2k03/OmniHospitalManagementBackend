@@ -784,3 +784,13 @@ This document tracks the segment-by-segment restructuring and improvement of the
   - Added `auto_check_in` and `autoCheckIn` boolean fields to `CreateReservationRequestSerializer` (`apps/reservations/serializers.py`) so DRF preserves `autoCheckIn: true` in `validated_data`.
   - Updated `ReservationViewSet.create` (`apps/reservations/views.py`) to refresh `reservation` after `FrontOfficeService.check_in` (and guard against re-checking-in idempotent `IN_HOUSE` replays) so `201 Created` returns `status: "IN_HOUSE"` alongside `check_in_time` and `check_out_time`.
   - Regenerated `schema.yml` and added `test_walk_in_reservation_with_times_and_auto_check_in` in `tests/test_reservations.py`.
+
+---
+
+### Post-Segment Update — Vercel Deployment Automation
+
+- **Date**: 2026-12-26
+- **Summary**:
+  - Added `vercel.json` routing HTTP requests to `config/wsgi.py` via `@vercel/python` (Python 3.12) and `.vercelignore` excluding local environments, SQLite databases, and secrets.
+  - Added `.github/workflows/vercel-deploy.yml` to run `manage.py check` and `pytest` before automated Vercel preview (PR) and production (`main`) deployments.
+  - Documented required GitHub Secrets, Vercel environment variables, and WSGI vs. ASGI/Celery runtime boundaries in `docs/deployment/PRODUCTION_DEPLOYMENT.md`.

@@ -67,3 +67,19 @@ python manage.py spectacular --validate --file schema.yml
    pg_restore --clean --if-exists --no-owner -h "$DB_HOST" -U "$DB_USER" -d "$DB_NAME" omni_hmos_backup.dump
    ```
 4. **Pending Pre-Go-Live Verification**: Live PostgreSQL row-locking concurrency tests and live Redis multi-worker pubsub/Celery smoke tests were not executed on the Windows development host due to missing local `psycopg_binary`/`libpq`; run the pytest suite against the containerized `db` + `redis` services in staging prior to production cutover.
+
+---
+
+## 6. Vercel Serverless Deployment & CI/CD Automation
+
+- **Configuration**: [vercel.json](../../vercel.json) routes HTTP traffic to `config/wsgi.py` via `@vercel/python` (Python 3.12), and [.vercelignore](../../.vercelignore) excludes local virtualenvs, SQLite DBs, caches, and `.env` files.
+- **GitHub Actions Workflow**: [.github/workflows/vercel-deploy.yml](../../.github/workflows/vercel-deploy.yml) runs `python manage.py check` and `pytest` first, then deploys preview builds on pull requests to `main` and production builds on pushes to `main` (or manual `workflow_dispatch`).
+- **Required GitHub Secrets**:
+  - `VERCEL_TOKEN`
+  - `VERCEL_ORG_ID`
+  - `VERCEL_PROJECT_ID`
+- **Required Vercel Environment Variables**:
+  - `DJANGO_SETTINGS_MODULE=config.settings.production`
+  - `DJANGO_SECRET_KEY`, `DJANGO_ALLOWED_HOSTS` (include your Vercel domain / `.vercel.app`), `CORS_ALLOWED_ORIGINS`
+  - External managed PostgreSQL (`DB_ENGINE=django.db.backends.postgresql`, `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_PORT`) and managed Redis (`REDIS_URL`, `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND`)
+- **Runtime Scope Note**: Vercel Functions serve stateless HTTP WSGI (`config.wsgi:application`). Real-time WebSockets (`config.asgi:application` via Daphne) and background Celery worker/beat processes must still run on persistent container infrastructure (see Section 1).

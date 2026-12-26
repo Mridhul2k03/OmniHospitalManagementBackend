@@ -1,0 +1,30 @@
+# Virtual environments & local secrets
+env/
+venv/
+.venv/
+ENV/
+.env
+.env.*
+!.env.example
+
+# Local SQLite databases & Celery beat state
+db.sqlite3*
+test_db.sqlite3*
+celerybeat-schedule*
+
+# Caches, tests & IDE files
+__pycache__/
+*.py[cod]
+*.log
+.pytest_cache/
+.coverage
+htmlcov/
+tests/
+docs/
+.git/
+.github/
+.vscode/
+.idea/
+*.txt
+*.md
+!README.md
