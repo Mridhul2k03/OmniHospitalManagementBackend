@@ -6,7 +6,7 @@
 
 | Service | Image / Entrypoint | Purpose | Health / Readiness Probe |
 | :--- | :--- | :--- | :--- |
-| `web` | `Dockerfile` (`python:3.12-slim` + `libpq5`, non-root user `omnihospitality`), `daphne -b 0.0.0.0 -p 8000 config.asgi:application` | Serves HTTP REST APIs & ASGI WebSockets | `GET /api/v1/health/` (liveness), `GET /api/v1/ready/` (DB + Redis + Channels) |
+| `web` | `Dockerfile` (`python:3.12-slim` + `libpq5`, non-root user `omnihospitality`), `gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 3` | Serves HTTP REST APIs (WSGI) | `GET /api/v1/health/` (liveness), `GET /api/v1/ready/` (DB + Redis + Channels) |
 | `db` | `postgres:16-alpine` | Primary transactional store with row-level `FOR UPDATE` locking | `pg_isready` |
 | `redis` | `redis:7-alpine --appendonly yes` | Django cache, Channels PubSub (`channels_redis`), Celery broker/backend | `redis-cli ping` |
 | `celery-worker` | `celery -A config worker -l info --concurrency=4` | Outbox retries, KPI refresh, async tenant tasks (`tenant_task_context`) | `celery inspect ping` |
@@ -82,4 +82,4 @@ python manage.py spectacular --validate --file schema.yml
   - `DJANGO_SETTINGS_MODULE=config.settings.production`
   - `DJANGO_SECRET_KEY`, `DJANGO_ALLOWED_HOSTS` (include your Vercel domain / `.vercel.app`), `CORS_ALLOWED_ORIGINS`
   - External managed PostgreSQL (`DB_ENGINE=django.db.backends.postgresql`, `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_PORT`) and managed Redis (`REDIS_URL`, `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND`)
-- **Runtime Scope Note**: Vercel Functions serve stateless HTTP WSGI (`config.wsgi:application`). Real-time WebSockets (`config.asgi:application` via Daphne) and background Celery worker/beat processes must still run on persistent container infrastructure (see Section 1).
+- **Runtime Scope Note**: Vercel Functions serve stateless HTTP WSGI (`config.wsgi:application`). Daphne has been removed; if live WebSockets (`config.asgi:application`) are needed in production, run an ASGI server (e.g., `uvicorn`) on persistent container infrastructure alongside Celery worker/beat processes.

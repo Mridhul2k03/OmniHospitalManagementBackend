@@ -20,8 +20,6 @@ ALLOWED_HOSTS = get_env_list('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1')
 
 # Application definition
 INSTALLED_APPS = [
-    # Daphne must be listed before django.contrib.staticfiles for ASGI support
-    'daphne',
     # Django Unfold Admin Theme (must be before django.contrib.admin)
     'unfold',
     'unfold.contrib.filters',

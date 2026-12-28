@@ -794,3 +794,15 @@ This document tracks the segment-by-segment restructuring and improvement of the
   - Added `vercel.json` routing HTTP requests to `config/wsgi.py` via `@vercel/python` (Python 3.12) and `.vercelignore` excluding local environments, SQLite databases, and secrets.
   - Added `.github/workflows/vercel-deploy.yml` to run `manage.py check` and `pytest` before automated Vercel preview (PR) and production (`main`) deployments.
   - Documented required GitHub Secrets, Vercel environment variables, and WSGI vs. ASGI/Celery runtime boundaries in `docs/deployment/PRODUCTION_DEPLOYMENT.md`.
+
+---
+
+### Post-Segment Update — Removed Daphne Server Dependency
+
+- **Date**: 2026-12-28
+- **Summary**:
+  - Removed `'daphne'` from `INSTALLED_APPS` in `config/settings/base.py`.
+  - Removed `daphne==4.2.3` and its 12 exclusive transitive dependencies (`autobahn`, `Automat`, `cbor2`, `constantly`, `hyperlink`, `Incremental`, `pyOpenSSL`, `service-identity`, `Twisted`, `txaio`, `ujson`, `zope.interface`) from `requirements.txt` (67 → 54 pins; UTF-8 LF preserved).
+  - Updated `Dockerfile` and `docker-compose.yml` to run the existing `gunicorn` WSGI server (`gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 3`).
+  - Retained `channels`, `channels-redis`, and `config/asgi.py` so existing ASGI routing and WebSocket tests stay intact.
+  - Updated `docs/deployment/PRODUCTION_DEPLOYMENT.md` and `FRONTEND_CONNECTION_GUIDE.md`.

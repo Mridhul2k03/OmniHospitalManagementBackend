@@ -6,7 +6,7 @@
 
 **Target Architecture:** React 19 / TypeScript / Vite / Tailwin
 d CSS / Axios / TanStack Query  
-**Backend Architecture:** Python 3.12+ / Django 6.x / Django REST Framework / Django Channels (Daphne + Redis) / Celery  
+**Backend Architecture:** Python 3.12+ / Django 6.x / Django REST Framework / Gunicorn (WSGI) / Django Channels (Redis) / Celery  
 **Standard Base API URL:** `/api/v1/` (OpenAPI Schema: `/api/schema/`, Swagger UI: `/api/schema/swagger-ui/`, ReDoc: `/api/schema/redoc/`)  
 **WebSocket Gateway:** `ws://<host>/ws/` (or `wss://<host>/ws/` in production)  
 **Tenant & Property Scoping:** `X-Tenant-ID` (Organization UUID or code), `X-Property-ID` (Property UUID), and `X-Correlation-ID` request headers.  
@@ -670,7 +670,7 @@ See [API Standardization & Frontend Contracts](docs/api/API_STANDARDIZATION_AND_
 
 | Step | Action | Verification |
 |---|---|---|
-| **1** | Start Django/Daphne backend (`daphne -p 8000 config.asgi:application`) | `GET /api/v1/health/` and `/api/schema/` return `200 OK`. |
+| **1** | Start Django backend (`python manage.py runserver` or `gunicorn config.wsgi:application --bind 0.0.0.0:8000`) | `GET /api/v1/health/` and `/api/schema/` return `200 OK`. |
 | **2** | Initialize CSRF & authenticate (`GET /api/v1/auth/csrf/`, `POST /api/v1/auth/login/`) | Sets HttpOnly cookies and returns `roles`, `permissions`, `enabled_modules`, and `allowed_routes`. |
 | **3** | Fetch effective RBAC & subscription state (`GET /api/v1/auth/permissions/`) | Gate frontend navigation and buttons strictly using `enabled_modules` and `resource_matrix` (backend still enforces default-deny). |
 | **4** | Multi-property switching (`POST /api/v1/auth/switch-property/`) | Persists `omni_active_property_id` and attaches `X-Property-ID` on requests. |
