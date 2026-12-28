@@ -26,5 +26,6 @@ docs/
 .vscode/
 .idea/
 *.txt
+!requirements.txt
 *.md
 !README.md

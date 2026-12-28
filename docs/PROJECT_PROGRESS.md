@@ -817,3 +817,11 @@ This document tracks the segment-by-segment restructuring and improvement of the
   - Added `psycopg-binary==3.3.5` to `requirements.txt` and installed it in local `env/` (fixing `ImportError: no pq wrapper available` on Windows and ensuring Vercel serverless compatibility).
   - Updated local `.env` to target Supabase PostgreSQL (`db.rwxsxybhmzzzltcexute.supabase.co:5432/postgres`, `DB_SSLMODE=require`, password left as `[YOUR-DATABASE-PASSWORD]` placeholder) and updated `.env.example`.
   - Guarded `config/settings/testing.py` with `TEST_USE_POSTGRES=1` so `pytest` stays isolated on `test_db.sqlite3` instead of hitting a remote `.env` database.
+
+---
+
+### Post-Segment Update — Fix Missing `requirements.txt` in Vercel Build
+
+- **Date**: 2026-12-28
+- **Summary**:
+  - Fixed `ModuleNotFoundError: No module named 'django'` on Vercel runtime by adding `!requirements.txt` after `*.txt` in `.vercelignore`, which had been excluding `requirements.txt` from the Vercel build upload.
