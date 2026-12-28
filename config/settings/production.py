@@ -21,12 +21,43 @@ SECURE_HSTS_SECONDS = 31536000
 SECURE_HSTS_INCLUDE_SUBDOMAINS = True
 SECURE_HSTS_PRELOAD = True
 
-# Behind nginx proxy - trust X-Forwarded-Proto header
+from django.core.exceptions import ImproperlyConfigured
+
+# Production database hardening: never silently fall back to SQLite in production
+_active_settings_module = os.environ.get('DJANGO_SETTINGS_MODULE', '')
+_is_live_production = (_active_settings_module == 'config.settings.production') or IS_VERCEL
+_db = DATABASES['default']
+
+if 'postgresql' in _db.get('ENGINE', ''):
+    _db_options = dict(_db.get('OPTIONS') or {})
+    _explicit_ssl = get_env_str('DB_SSLMODE', '')
+    _db_options['sslmode'] = _explicit_ssl or _db_options.get('sslmode') or 'require'
+    _db_options.setdefault('connect_timeout', get_env_int('DB_CONNECT_TIMEOUT', 10, min_value=1))
+    _db['OPTIONS'] = _db_options
+    if IS_VERCEL or str(_db.get('PORT', '')) == '6543':
+        _db['CONN_MAX_AGE'] = 0
+
+if _is_live_production:
+    if 'postgresql' not in _db.get('ENGINE', ''):
+        raise ImproperlyConfigured(
+            "Production requires PostgreSQL (set DATABASE_URL or DB_ENGINE=django.db.backends.postgresql). "
+            "Silent fallback to SQLite is disabled in production."
+        )
+    _missing_db_fields = [k for k in ('HOST', 'NAME', 'USER') if not str(_db.get(k) or '').strip()]
+    if _missing_db_fields:
+        raise ImproperlyConfigured(
+            f"Missing required PostgreSQL configuration field(s) in production: {', '.join(_missing_db_fields)}."
+        )
+    if str(_db.get('PASSWORD') or '') in ('[YOUR-DATABASE-PASSWORD]', 'YOUR-DATABASE-PASSWORD', 'YOUR_PASSWORD', 'PASSWORD'):
+        raise ImproperlyConfigured(
+            "Database password is still set to a placeholder value in production."
+        )
+
+# Behind Vercel / nginx proxy - trust X-Forwarded-Proto header
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 
 # Production Redis Channels & Cache (never silently use in-memory backends)
 if not REDIS_URL or not REDIS_URL.startswith(('redis://', 'rediss://')):
-    from django.core.exceptions import ImproperlyConfigured
     raise ImproperlyConfigured("REDIS_URL must be configured with redis:// or rediss:// in production.")
 
 WS_ALLOW_QUERY_TOKEN = get_env_bool('WS_ALLOW_QUERY_TOKEN', False)
@@ -47,10 +78,15 @@ CACHES = {
     }
 }
 
-# CSRF trusted origins for cookie auth
-CSRF_TRUSTED_ORIGINS = [
-    origin for origin in CORS_ALLOWED_ORIGINS
+# CSRF trusted origins for cookie auth and Django Admin login behind HTTPS proxy
+_host_origins = [
+    f"https://{host}"
+    for host in ALLOWED_HOSTS
+    if host and '*' not in host and not host.startswith('.') and host not in ('localhost', '127.0.0.1')
 ]
+CSRF_TRUSTED_ORIGINS = list(dict.fromkeys(
+    list(CORS_ALLOWED_ORIGINS) + get_env_list('CSRF_TRUSTED_ORIGINS', '') + _host_origins
+))
 
 from django.core.checks import Warning as CheckWarning, Tags, register as register_check
 from .env import validate_production_environment
@@ -70,6 +106,8 @@ def check_production_environment(app_configs, **kwargs):
         redis_url=REDIS_URL,
         celery_broker_url=CELERY_BROKER_URL,
         celery_always_eager=CELERY_TASK_ALWAYS_EAGER,
+        db_config=DATABASES.get('default'),
+        is_vercel=IS_VERCEL,
     )
     for idx, msg in enumerate(issues, start=1):
         warnings_list.append(CheckWarning(msg, id=f'hmos.W{idx:03d}'))

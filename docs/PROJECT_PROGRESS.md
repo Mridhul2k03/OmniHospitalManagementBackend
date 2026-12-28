@@ -834,3 +834,16 @@ This document tracks the segment-by-segment restructuring and improvement of the
 - **Summary**:
   - Added `.python-version` (`3.14`) and removed the hardcoded `"runtime": "python3.12"` from `vercel.json` so Vercel's `uv lock` resolves `django-unfold==0.111.0` (`>=3.13,<4.0`) and matches the local Python `3.14.3` environment.
   - Updated `.github/workflows/vercel-deploy.yml` from Python `3.12` to `3.14`.
+
+---
+
+### Post-Segment Update — Production IPv6/Serverless Database & Security Hardening
+
+- **Date**: 2026-12-28
+- **Summary**:
+  - Diagnosed Vercel production `OperationalError at /admin/login/` (IPv6-only Supabase direct host `db.<ref>.supabase.co` unreachable from IPv4-only Vercel runtime) and exposed Django traceback page (`config/wsgi.py` defaulting to `config.settings.development` with `DEBUG=True`).
+  - Extracted `build_database_config()` into `config/settings/env.py` with `DATABASE_URL` precedence, URL-decoded credentials, `CONN_MAX_AGE=0` on Vercel/port `6543`, `connect_timeout=10`, auto SSL for Supabase, and transaction pooler (`port 6543`) support (`DISABLE_SERVER_SIDE_CURSORS=True`, `prepare_threshold=None`).
+  - Hardened `config/settings/production.py` (`DEBUG=False`, fail-fast PostgreSQL enforcement, no silent SQLite fallback, mandatory SSL, placeholder password check, `ALLOWED_HOSTS`-derived `CSRF_TRUSTED_ORIGINS`, extended deploy checks for direct Supabase IPv6 hosts).
+  - Updated `config/wsgi.py` to default `DJANGO_SETTINGS_MODULE` to `config.settings.production` and export `app = application`.
+  - Added credential URL redaction in `common/logging.py` (`StructuredJsonFormatter`).
+  - Updated `.env.example` with Supabase IPv4-compatible Session Pooler format and production variables (no secrets committed).

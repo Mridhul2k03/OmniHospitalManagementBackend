@@ -5,18 +5,24 @@ import os
 from datetime import timedelta
 from pathlib import Path
 from dotenv import load_dotenv
-from .env import get_env_bool, get_env_int, get_env_list, get_env_str
+from .env import build_database_config, get_env_bool, get_env_int, get_env_list, get_env_str
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
-# Load environment variables from .env
+# Load environment variables from .env (does not override already-set platform env vars)
 load_dotenv(BASE_DIR / '.env')
+
+# Runtime environment flag
+IS_VERCEL = bool(os.environ.get('VERCEL'))
 
 # Security settings
 SECRET_KEY = get_env_str('DJANGO_SECRET_KEY', 'django-insecure-dev-key-change-in-production')
 DEBUG = get_env_bool('DJANGO_DEBUG', False)
-ALLOWED_HOSTS = get_env_list('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1')
+ALLOWED_HOSTS = get_env_list(
+    'DJANGO_ALLOWED_HOSTS',
+    os.environ.get('ALLOWED_HOSTS', 'localhost,127.0.0.1'),
+)
 
 # Application definition
 INSTALLED_APPS = [
@@ -90,61 +96,11 @@ TEMPLATES = [
 WSGI_APPLICATION = 'config.wsgi.application'
 ASGI_APPLICATION = 'config.asgi.application'
 
-# Database configuration
-from urllib.parse import urlparse, parse_qs, unquote
-
-DATABASE_URL = get_env_str('DATABASE_URL', '')
-DB_ENGINE = get_env_str('DB_ENGINE', 'django.db.backends.sqlite3')
-DB_NAME = get_env_str('DB_NAME', 'db.sqlite3')
-
-if DATABASE_URL.startswith(('postgres://', 'postgresql://')):
-    parsed_db = urlparse(DATABASE_URL)
-    DB_ENGINE = 'django.db.backends.postgresql'
-    db_host = parsed_db.hostname or 'localhost'
-    query_ssl = parse_qs(parsed_db.query).get('sslmode', [''])[0]
-    db_sslmode = get_env_str('DB_SSLMODE', query_ssl)
-    if not db_sslmode and db_host.endswith(('.supabase.co', '.supabase.com')):
-        db_sslmode = 'require'
-    pg_config = {
-        'ENGINE': DB_ENGINE,
-        'NAME': unquote(parsed_db.path.lstrip('/')) or 'postgres',
-        'USER': unquote(parsed_db.username or 'postgres'),
-        'PASSWORD': unquote(parsed_db.password or ''),
-        'HOST': db_host,
-        'PORT': str(parsed_db.port or 5432),
-        'CONN_MAX_AGE': get_env_int('DB_CONN_MAX_AGE', 600, min_value=0),
-    }
-    if db_sslmode:
-        pg_config['OPTIONS'] = {'sslmode': db_sslmode}
-    if get_env_bool('DB_DISABLE_SERVER_SIDE_CURSORS', False):
-        pg_config['DISABLE_SERVER_SIDE_CURSORS'] = True
-    DATABASES = {'default': pg_config}
-elif 'postgresql' in DB_ENGINE:
-    db_host = get_env_str('DB_HOST', 'localhost')
-    db_sslmode = get_env_str('DB_SSLMODE', '')
-    if not db_sslmode and db_host.endswith(('.supabase.co', '.supabase.com')):
-        db_sslmode = 'require'
-    pg_config = {
-        'ENGINE': DB_ENGINE,
-        'NAME': DB_NAME,
-        'USER': get_env_str('DB_USER', 'postgres'),
-        'PASSWORD': get_env_str('DB_PASSWORD', ''),
-        'HOST': db_host,
-        'PORT': get_env_str('DB_PORT', '5432'),
-        'CONN_MAX_AGE': get_env_int('DB_CONN_MAX_AGE', 600, min_value=0),
-    }
-    if db_sslmode:
-        pg_config['OPTIONS'] = {'sslmode': db_sslmode}
-    if get_env_bool('DB_DISABLE_SERVER_SIDE_CURSORS', False):
-        pg_config['DISABLE_SERVER_SIDE_CURSORS'] = True
-    DATABASES = {'default': pg_config}
-else:
-    DATABASES = {
-        'default': {
-            'ENGINE': 'django.db.backends.sqlite3',
-            'NAME': BASE_DIR / DB_NAME,
-        }
-    }
+# Database configuration (DATABASE_URL takes precedence over DB_*; SQLite fallback for local dev only)
+DB_ENGINE, _default_db_config = build_database_config(BASE_DIR, is_vercel=IS_VERCEL)
+DATABASES = {
+    'default': _default_db_config,
+}
 
 # Custom User Model
 AUTH_USER_MODEL = 'accounts.User'
@@ -257,7 +213,9 @@ CORS_ALLOW_HEADERS = list(default_headers) + [
     'x-correlation-id',
 ]
 
-CSRF_TRUSTED_ORIGINS = list(CORS_ALLOWED_ORIGINS)
+CSRF_TRUSTED_ORIGINS = list(dict.fromkeys(
+    list(CORS_ALLOWED_ORIGINS) + get_env_list('CSRF_TRUSTED_ORIGINS', '')
+))
 CSRF_COOKIE_HTTPONLY = False  # Allows SPA JS double-submit X-CSRFToken header
 CSRF_COOKIE_SAMESITE = 'Lax'
 SESSION_COOKIE_HTTPONLY = True
