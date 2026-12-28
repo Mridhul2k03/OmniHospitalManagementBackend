@@ -847,3 +847,13 @@ This document tracks the segment-by-segment restructuring and improvement of the
   - Updated `config/wsgi.py` to default `DJANGO_SETTINGS_MODULE` to `config.settings.production` and export `app = application`.
   - Added credential URL redaction in `common/logging.py` (`StructuredJsonFormatter`).
   - Updated `.env.example` with Supabase IPv4-compatible Session Pooler format and production variables (no secrets committed).
+
+---
+
+### Post-Segment Update — Fix Production Static CSS (WhiteNoise + Django 6.1 `STORAGES`)
+
+- **Date**: 2026-12-28
+- **Summary**:
+  - Migrated deprecated `STATICFILES_STORAGE` to Django 6.1 `STORAGES` across `config/settings/base.py`, `production.py`, and `testing.py`.
+  - Enabled `whitenoise.middleware.WhiteNoiseMiddleware` unconditionally in `config/settings/production.py` (previously skipped whenever `DJANGO_DEBUG=True` was present in `.env`/Vercel env before `production.py` forced `DEBUG=False`).
+  - Set `WHITENOISE_USE_FINDERS = True` with `CompressedStaticFilesStorage` so Django Admin, Unfold, DRF, and Swagger UI CSS/JS serve cleanly on Vercel even when `staticfiles/` is gitignored.

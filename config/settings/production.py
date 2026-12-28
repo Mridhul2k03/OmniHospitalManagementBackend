@@ -5,6 +5,23 @@ from .base import *
 
 DEBUG = False
 
+# Always enable WhiteNoise in production (even if DJANGO_DEBUG was set in env before overriding DEBUG=False)
+if 'whitenoise.middleware.WhiteNoiseMiddleware' not in MIDDLEWARE:
+    _sec_idx = MIDDLEWARE.index('django.middleware.security.SecurityMiddleware') + 1 if 'django.middleware.security.SecurityMiddleware' in MIDDLEWARE else 0
+    MIDDLEWARE.insert(_sec_idx, 'whitenoise.middleware.WhiteNoiseMiddleware')
+
+STORAGES = {
+    'default': {
+        'BACKEND': 'django.core.files.storage.FileSystemStorage',
+    },
+    'staticfiles': {
+        'BACKEND': 'whitenoise.storage.CompressedStaticFilesStorage',
+    },
+}
+# Serve static assets from installed packages (Django Admin, Unfold, DRF, Swagger UI)
+# even on serverless deployments where collectstatic output (staticfiles/) is gitignored.
+WHITENOISE_USE_FINDERS = True
+
 # Strict Security Headers
 SECURE_SSL_REDIRECT = True
 SESSION_COOKIE_SECURE = True
