@@ -825,3 +825,12 @@ This document tracks the segment-by-segment restructuring and improvement of the
 - **Date**: 2026-12-28
 - **Summary**:
   - Fixed `ModuleNotFoundError: No module named 'django'` on Vercel runtime by adding `!requirements.txt` after `*.txt` in `.vercelignore`, which had been excluding `requirements.txt` from the Vercel build upload.
+
+---
+
+### Post-Segment Update — Bump Vercel & CI Python Version to 3.14
+
+- **Date**: 2026-12-28
+- **Summary**:
+  - Added `.python-version` (`3.14`) and removed the hardcoded `"runtime": "python3.12"` from `vercel.json` so Vercel's `uv lock` resolves `django-unfold==0.111.0` (`>=3.13,<4.0`) and matches the local Python `3.14.3` environment.
+  - Updated `.github/workflows/vercel-deploy.yml` from Python `3.12` to `3.14`.
