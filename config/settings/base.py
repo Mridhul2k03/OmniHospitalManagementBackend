@@ -91,21 +91,53 @@ WSGI_APPLICATION = 'config.wsgi.application'
 ASGI_APPLICATION = 'config.asgi.application'
 
 # Database configuration
+from urllib.parse import urlparse, parse_qs, unquote
+
+DATABASE_URL = get_env_str('DATABASE_URL', '')
 DB_ENGINE = get_env_str('DB_ENGINE', 'django.db.backends.sqlite3')
 DB_NAME = get_env_str('DB_NAME', 'db.sqlite3')
 
-if 'postgresql' in DB_ENGINE:
-    DATABASES = {
-        'default': {
-            'ENGINE': DB_ENGINE,
-            'NAME': DB_NAME,
-            'USER': get_env_str('DB_USER', 'postgres'),
-            'PASSWORD': get_env_str('DB_PASSWORD', ''),
-            'HOST': get_env_str('DB_HOST', 'localhost'),
-            'PORT': get_env_str('DB_PORT', '5432'),
-            'CONN_MAX_AGE': get_env_int('DB_CONN_MAX_AGE', 600, min_value=0),
-        }
+if DATABASE_URL.startswith(('postgres://', 'postgresql://')):
+    parsed_db = urlparse(DATABASE_URL)
+    DB_ENGINE = 'django.db.backends.postgresql'
+    db_host = parsed_db.hostname or 'localhost'
+    query_ssl = parse_qs(parsed_db.query).get('sslmode', [''])[0]
+    db_sslmode = get_env_str('DB_SSLMODE', query_ssl)
+    if not db_sslmode and db_host.endswith(('.supabase.co', '.supabase.com')):
+        db_sslmode = 'require'
+    pg_config = {
+        'ENGINE': DB_ENGINE,
+        'NAME': unquote(parsed_db.path.lstrip('/')) or 'postgres',
+        'USER': unquote(parsed_db.username or 'postgres'),
+        'PASSWORD': unquote(parsed_db.password or ''),
+        'HOST': db_host,
+        'PORT': str(parsed_db.port or 5432),
+        'CONN_MAX_AGE': get_env_int('DB_CONN_MAX_AGE', 600, min_value=0),
     }
+    if db_sslmode:
+        pg_config['OPTIONS'] = {'sslmode': db_sslmode}
+    if get_env_bool('DB_DISABLE_SERVER_SIDE_CURSORS', False):
+        pg_config['DISABLE_SERVER_SIDE_CURSORS'] = True
+    DATABASES = {'default': pg_config}
+elif 'postgresql' in DB_ENGINE:
+    db_host = get_env_str('DB_HOST', 'localhost')
+    db_sslmode = get_env_str('DB_SSLMODE', '')
+    if not db_sslmode and db_host.endswith(('.supabase.co', '.supabase.com')):
+        db_sslmode = 'require'
+    pg_config = {
+        'ENGINE': DB_ENGINE,
+        'NAME': DB_NAME,
+        'USER': get_env_str('DB_USER', 'postgres'),
+        'PASSWORD': get_env_str('DB_PASSWORD', ''),
+        'HOST': db_host,
+        'PORT': get_env_str('DB_PORT', '5432'),
+        'CONN_MAX_AGE': get_env_int('DB_CONN_MAX_AGE', 600, min_value=0),
+    }
+    if db_sslmode:
+        pg_config['OPTIONS'] = {'sslmode': db_sslmode}
+    if get_env_bool('DB_DISABLE_SERVER_SIDE_CURSORS', False):
+        pg_config['DISABLE_SERVER_SIDE_CURSORS'] = True
+    DATABASES = {'default': pg_config}
 else:
     DATABASES = {
         'default': {

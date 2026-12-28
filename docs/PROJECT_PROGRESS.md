@@ -806,3 +806,14 @@ This document tracks the segment-by-segment restructuring and improvement of the
   - Updated `Dockerfile` and `docker-compose.yml` to run the existing `gunicorn` WSGI server (`gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 3`).
   - Retained `channels`, `channels-redis`, and `config/asgi.py` so existing ASGI routing and WebSocket tests stay intact.
   - Updated `docs/deployment/PRODUCTION_DEPLOYMENT.md` and `FRONTEND_CONNECTION_GUIDE.md`.
+
+---
+
+### Post-Segment Update — Supabase PostgreSQL Configuration Support
+
+- **Date**: 2026-12-28
+- **Summary**:
+  - Updated `config/settings/base.py` to support optional `DATABASE_URL` parsing (stdlib `urllib.parse`), `DB_SSLMODE` (auto-defaulting to `require` for `.supabase.co`/`.supabase.com` hosts), and `DB_DISABLE_SERVER_SIDE_CURSORS` while preserving `DB_*` variables and SQLite fallback.
+  - Added `psycopg-binary==3.3.5` to `requirements.txt` and installed it in local `env/` (fixing `ImportError: no pq wrapper available` on Windows and ensuring Vercel serverless compatibility).
+  - Updated local `.env` to target Supabase PostgreSQL (`db.rwxsxybhmzzzltcexute.supabase.co:5432/postgres`, `DB_SSLMODE=require`, password left as `[YOUR-DATABASE-PASSWORD]` placeholder) and updated `.env.example`.
+  - Guarded `config/settings/testing.py` with `TEST_USE_POSTGRES=1` so `pytest` stays isolated on `test_db.sqlite3` instead of hitting a remote `.env` database.

@@ -34,8 +34,9 @@ REST_FRAMEWORK = {
     },
 }
 
-# Explicit SQLite test database isolation (or PostgreSQL if DB_ENGINE=postgresql is set in CI)
-if 'postgresql' not in DB_ENGINE:
+# Explicit SQLite test database isolation (prevent .env remote DBs from being touched by tests)
+# Set TEST_USE_POSTGRES=1 in CI to run tests against a dedicated PostgreSQL instance.
+if not (get_env_bool('TEST_USE_POSTGRES', False) and 'postgresql' in DB_ENGINE):
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.sqlite3',

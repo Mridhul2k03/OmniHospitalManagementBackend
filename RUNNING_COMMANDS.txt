@@ -1,0 +1,102 @@
+OMNI HMOS BACKEND - RUNNING COMMANDS
+====================================
+
+1. ACTIVATE VIRTUAL ENVIRONMENT (WINDOWS)
+---------------------------------------
+PowerShell:
+  .\env\Scripts\Activate.ps1
+
+Command Prompt (CMD):
+  env\Scripts\activate.bat
+
+
+2. PYTHON / DJANGO COMMANDS
+---------------------------
+Start local development server (uses config.settings.development):
+  python manage.py runserver
+
+Start local development server on a custom port:
+  python manage.py runserver 0.0.0.0:8000
+
+Start production WSGI server with Gunicorn (Linux / Docker):
+  gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 3
+
+Run Django system checks:
+  python manage.py check
+
+Run production deploy checks:
+  python manage.py check --deploy --settings=config.settings.production
+
+Check for missing migrations (dry run):
+  python manage.py makemigrations --check --dry-run
+
+Apply database migrations:
+  python manage.py migrate
+
+Collect static files:
+  python manage.py collectstatic --noinput
+
+Create a superuser:
+  python manage.py createsuperuser
+
+Open Django shell:
+  python manage.py shell
+
+Validate and regenerate OpenAPI schema:
+  python manage.py spectacular --validate --file schema.yml
+
+
+3. CELERY COMMANDS (REQUIRES REDIS OR RABBITMQ BROKER)
+------------------------------------------------------
+Start Celery worker (Windows local - use --pool=solo):
+  celery -A config worker -l info --pool=solo
+
+Start Celery worker (Linux / Docker):
+  celery -A config worker -l info --concurrency=4
+
+Start Celery Beat scheduler:
+  celery -A config beat -l info
+
+Check Celery worker status / connectivity:
+  celery -A config inspect ping
+  celery -A config inspect active
+
+Run worker + beat together (Linux / dev only, NOT for Windows):
+  celery -A config worker -B -l info
+
+
+4. TEST COMMANDS (USES config.settings.testing)
+-----------------------------------------------
+Run full test suite with pytest:
+  pytest
+
+Run a specific test file:
+  pytest tests/test_reservations.py
+
+Run tests with Django test runner:
+  python manage.py test --settings=config.settings.testing
+
+
+5. DOCKER COMPOSE COMMANDS (POSTGRES + REDIS + WEB + CELERY)
+------------------------------------------------------------
+Build and start all services (foreground):
+  docker compose up --build
+
+Build and start all services (background):
+  docker compose up -d --build
+
+View logs:
+  docker compose logs -f web
+  docker compose logs -f celery-worker
+  docker compose logs -f celery-beat
+
+Stop all services:
+  docker compose down
+
+
+6. USEFUL LOCAL URLS (PORT 8000)
+--------------------------------
+Swagger UI:   http://localhost:8000/api/schema/swagger-ui/
+ReDoc:        http://localhost:8000/api/schema/redoc/
+Health Check: http://localhost:8000/api/v1/health/
+Readiness:    http://localhost:8000/api/v1/ready/
