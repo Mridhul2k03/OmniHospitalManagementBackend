@@ -98,3 +98,48 @@ class TestPlatformSuperAdmin:
         response = self.client.get('/api/v1/platform/system/health/')
         assert response.status_code == status.HTTP_200_OK
         assert response.data['status'].upper() == "HEALTHY"
+
+    def test_platform_superadmin_dedicated_login_without_organization(self):
+        # SuperAdmin created via createsuperuser has organization=None
+        assert self.superadmin.organization is None
+
+        login_resp = self.client.post(
+            '/api/v1/platform/auth/login/',
+            {'email': 'superadmin@omnihospital.com', 'password': 'Password123!'},
+            format='json',
+        )
+        assert login_resp.status_code == status.HTTP_200_OK
+        assert login_resp.data['is_platform_admin'] is True
+        assert login_resp.data['user']['organization_id'] is None
+        access = login_resp.data['access']
+
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {access}')
+        me_resp = self.client.get('/api/v1/platform/auth/me/')
+        assert me_resp.status_code == status.HTTP_200_OK
+        assert me_resp.data['user']['email'] == 'superadmin@omnihospital.com'
+
+        stats_resp = self.client.get('/api/v1/platform/stats/')
+        assert stats_resp.status_code == status.HTTP_200_OK
+
+    def test_platform_login_rejects_tenant_admin_and_invalid_password(self):
+        tenant_resp = self.client.post(
+            '/api/v1/platform/auth/login/',
+            {'email': 'tenant_admin@delta.com', 'password': 'Password123!'},
+            format='json',
+        )
+        assert tenant_resp.status_code == status.HTTP_403_FORBIDDEN
+
+        bad_resp = self.client.post(
+            '/api/v1/platform/auth/login/',
+            {'email': 'superadmin@omnihospital.com', 'password': 'WrongPassword!'},
+            format='json',
+        )
+        assert bad_resp.status_code == status.HTTP_401_UNAUTHORIZED
+
+    def test_tenant_login_remains_fail_closed_for_orgless_user(self):
+        resp = self.client.post(
+            '/api/v1/auth/login/',
+            {'email': 'superadmin@omnihospital.com', 'password': 'Password123!'},
+            format='json',
+        )
+        assert resp.status_code == status.HTTP_400_BAD_REQUEST

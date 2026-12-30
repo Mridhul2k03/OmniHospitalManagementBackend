@@ -260,3 +260,9 @@ class PlatformAuditLogSerializer(serializers.ModelSerializer):
 
     def get_description(self, obj):
         return f"{obj.action} on {obj.resource_type} ({obj.resource_id})"
+
+
+class PlatformSuperAdminLoginSerializer(serializers.Serializer):
+    """Dedicated login serializer for ILA Platform SuperAdmins (no tenant organization required)."""
+    email = serializers.EmailField(required=True)
+    password = serializers.CharField(write_only=True, required=True, trim_whitespace=False)

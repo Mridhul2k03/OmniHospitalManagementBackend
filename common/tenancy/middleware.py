@@ -42,6 +42,9 @@ class TenantContextMiddleware(MiddlewareMixin):
         "/api/v1/auth/password-reset/confirm/",
         "/api/v1/auth/health/",
         "/api/v1/auth/ready/",
+        "/api/v1/platform/auth/login/",
+        "/api/v1/platform/auth/refresh/",
+        "/api/v1/platform/auth/logout/",
         "/api/v1/health/",
         "/api/v1/ready/",
     })

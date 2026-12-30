@@ -5,18 +5,21 @@ tenant provisioning, subscription plan/entitlement management, platform users,
 persisted audit logs, and real infrastructure health probes.
 """
 import uuid
+from django.contrib.auth import authenticate
 from django.contrib.auth.password_validation import validate_password
 from django.core.cache import cache
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import Count
 from django.utils import timezone
-from rest_framework import viewsets, status
+from rest_framework import permissions, viewsets, status
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.decorators import action
 
 from apps.accounts.models import User
+from apps.accounts.serializers import CustomTokenObtainPairSerializer
 from apps.accounts.services import revoke_user_tokens
+from apps.accounts.views import _set_auth_cookies
 from apps.organizations.models import (
     Organization,
     OrganizationSubscription,
@@ -36,6 +39,7 @@ from common.auditing import emit_audit_event
 from .models import PlatformAuditLog
 from .permissions import IsPlatformSuperAdmin
 from .serializers import (
+    PlatformSuperAdminLoginSerializer,
     PlatformTenantSerializer,
     PlatformTenantCreateSerializer,
     PlatformUserSerializer,
@@ -62,6 +66,98 @@ def _check_cache_health() -> bool:
         return val == "ok"
     except Exception:
         return False
+
+
+class PlatformSuperAdminLoginView(APIView):
+    """
+    Dedicated login endpoint for ILA Platform SuperAdmins (/api/v1/platform/auth/login/).
+    Works without a tenant organization (organization=None) while strictly rejecting
+    non-superuser accounts (403 Forbidden). Does not alter hotel tenant /api/v1/auth/login/.
+    """
+    authentication_classes = []
+    permission_classes = [permissions.AllowAny]
+    throttle_scope = 'auth_login'
+    serializer_class = PlatformSuperAdminLoginSerializer
+
+    def post(self, request):
+        serializer = self.serializer_class(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        email = serializer.validated_data['email'].strip().lower()
+        password = serializer.validated_data['password']
+
+        user = authenticate(request, username=email, password=password)
+        if not user:
+            return Response(
+                {'success': False, 'error': {'code': 'INVALID_CREDENTIALS', 'message': 'Invalid email or password.'}},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+        if not user.is_active:
+            return Response(
+                {'success': False, 'error': {'code': 'ACCOUNT_INACTIVE', 'message': 'Account is inactive.'}},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        if not user.is_superuser:
+            return Response(
+                {'success': False, 'error': {'code': 'FORBIDDEN', 'message': 'Forbidden: Access restricted strictly to ILA SaaS Platform SuperAdmins.'}},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        refresh = CustomTokenObtainPairSerializer.get_token(user)
+        access_token = str(refresh.access_token)
+        refresh_token = str(refresh)
+
+        emit_audit_event(
+            action='PLATFORM_SUPERADMIN_LOGIN',
+            actor=user,
+            organization=user.organization,
+            resource_type='User',
+            resource_id=str(user.id),
+        )
+
+        response = Response({
+            'success': True,
+            'access': access_token,
+            'refresh': refresh_token,
+            'is_platform_admin': True,
+            'user': {
+                'id': str(user.id),
+                'email': user.email,
+                'username': user.username,
+                'first_name': user.first_name,
+                'last_name': user.last_name,
+                'full_name': user.full_name,
+                'role': user.role,
+                'organization_id': str(user.organization_id) if user.organization_id else None,
+                'is_superuser': user.is_superuser,
+                'is_staff': user.is_staff,
+            },
+        }, status=status.HTTP_200_OK)
+        _set_auth_cookies(response, access_token=access_token, refresh_token=refresh_token)
+        return response
+
+
+class PlatformSuperAdminMeView(APIView):
+    """Returns the authenticated Platform SuperAdmin profile without requiring an organization."""
+    permission_classes = [IsPlatformSuperAdmin]
+
+    def get(self, request):
+        user = request.user
+        return Response({
+            'success': True,
+            'is_platform_admin': True,
+            'user': {
+                'id': str(user.id),
+                'email': user.email,
+                'username': user.username,
+                'first_name': user.first_name,
+                'last_name': user.last_name,
+                'full_name': user.full_name,
+                'role': user.role,
+                'organization_id': str(user.organization_id) if user.organization_id else None,
+                'is_superuser': user.is_superuser,
+                'is_staff': user.is_staff,
+            },
+        }, status=status.HTTP_200_OK)
 
 
 class PlatformStatsView(APIView):

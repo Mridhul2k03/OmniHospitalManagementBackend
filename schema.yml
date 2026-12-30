@@ -12736,6 +12736,154 @@ paths:
                 type: object
                 additionalProperties: {}
           description: ''
+  /api/v1/platform/auth/login/:
+    post:
+      operationId: platform_auth_login_create
+      description: |-
+        Dedicated login endpoint for ILA Platform SuperAdmins (/api/v1/platform/auth/login/).
+        Works without a tenant organization (organization=None) while strictly rejecting
+        non-superuser accounts (403 Forbidden). Does not alter hotel tenant /api/v1/auth/login/.
+      tags:
+      - SaaS Platform Admin
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlatformSuperAdminLoginRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PlatformSuperAdminLoginRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PlatformSuperAdminLoginRequest'
+        required: true
+      security:
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlatformSuperAdminLogin'
+          description: ''
+  /api/v1/platform/auth/logout/:
+    post:
+      operationId: platform_auth_logout_create
+      parameters:
+      - in: header
+        name: X-Property-ID
+        schema:
+          type: string
+          format: uuid
+        description: Active Property UUID filter for multi-property authorized users.
+      - in: header
+        name: X-Tenant-ID
+        schema:
+          type: string
+        description: Organization UUID or slug code for tenant scoping (validated
+          against user access).
+      tags:
+      - SaaS Platform Admin
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: {}
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              additionalProperties: {}
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: {}
+      security:
+      - BearerAuth: []
+      - jwtAuth: []
+      - cookieAuth: []
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+  /api/v1/platform/auth/me/:
+    get:
+      operationId: platform_auth_me_retrieve
+      description: Returns the authenticated Platform SuperAdmin profile without requiring
+        an organization.
+      parameters:
+      - in: header
+        name: X-Property-ID
+        schema:
+          type: string
+          format: uuid
+        description: Active Property UUID filter for multi-property authorized users.
+      - in: header
+        name: X-Tenant-ID
+        schema:
+          type: string
+        description: Organization UUID or slug code for tenant scoping (validated
+          against user access).
+      tags:
+      - SaaS Platform Admin
+      security:
+      - BearerAuth: []
+      - jwtAuth: []
+      - cookieAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: {}
+          description: ''
+  /api/v1/platform/auth/refresh/:
+    post:
+      operationId: platform_auth_refresh_create
+      description: |-
+        Rotates refresh tokens & issues new access tokens.
+        Accepts `refresh` from request body or HttpOnly `refresh_token` cookie.
+        Cookie-only refresh requests enforce CSRF validation.
+      parameters:
+      - in: header
+        name: X-Property-ID
+        schema:
+          type: string
+          format: uuid
+        description: Active Property UUID filter for multi-property authorized users.
+      - in: header
+        name: X-Tenant-ID
+        schema:
+          type: string
+        description: Organization UUID or slug code for tenant scoping (validated
+          against user access).
+      tags:
+      - SaaS Platform Admin
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CustomTokenRefreshRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/CustomTokenRefreshRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/CustomTokenRefreshRequest'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomTokenRefresh'
+          description: ''
   /api/v1/platform/billing-records/:
     get:
       operationId: platform_billing_records_list
@@ -21523,9 +21671,8 @@ components:
           readOnly: true
         floor_number:
           type: integer
-          maximum: 9223372036854775807
-          minimum: -9223372036854775808
-          format: int64
+          maximum: 2147483647
+          minimum: -2147483648
         name:
           type: string
           maxLength: 64
@@ -21545,9 +21692,8 @@ components:
           nullable: true
         floor_number:
           type: integer
-          maximum: 9223372036854775807
-          minimum: -9223372036854775808
-          format: int64
+          maximum: 2147483647
+          minimum: -2147483648
         name:
           type: string
           minLength: 1
@@ -23137,9 +23283,8 @@ components:
           nullable: true
         floor_number:
           type: integer
-          maximum: 9223372036854775807
-          minimum: -9223372036854775808
-          format: int64
+          maximum: 2147483647
+          minimum: -2147483648
         name:
           type: string
           minLength: 1
@@ -23499,14 +23644,12 @@ components:
           nullable: true
         total_adults:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
         total_children:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
         paid_amount:
           type: string
           format: decimal
@@ -23594,14 +23737,12 @@ components:
           maxLength: 128
         base_occupancy:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
         max_occupancy:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
         base_price:
           type: string
           format: decimal
@@ -23674,21 +23815,18 @@ components:
         enabled_modules: {}
         max_properties:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
           nullable: true
         max_users:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
           nullable: true
         max_rooms:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
           nullable: true
         feature_flags: {}
         is_active:
@@ -24005,6 +24143,32 @@ components:
       - idempotency_key
       - organization
       - property
+    PlatformSuperAdminLogin:
+      type: object
+      description: Dedicated login serializer for ILA Platform SuperAdmins (no tenant
+        organization required).
+      properties:
+        email:
+          type: string
+          format: email
+      required:
+      - email
+    PlatformSuperAdminLoginRequest:
+      type: object
+      description: Dedicated login serializer for ILA Platform SuperAdmins (no tenant
+        organization required).
+      properties:
+        email:
+          type: string
+          format: email
+          minLength: 1
+        password:
+          type: string
+          writeOnly: true
+          minLength: 1
+      required:
+      - email
+      - password
     PlatformTenant:
       type: object
       properties:
@@ -24794,14 +24958,12 @@ components:
           nullable: true
         total_adults:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
         total_children:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
         total_amount:
           type: string
           format: decimal
@@ -24870,14 +25032,12 @@ components:
           nullable: true
         total_adults:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
         total_children:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
         paid_amount:
           type: string
           format: decimal
@@ -25244,14 +25404,12 @@ components:
           maxLength: 128
         base_occupancy:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
         max_occupancy:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
         base_price:
           type: string
           format: decimal
@@ -25283,14 +25441,12 @@ components:
           maxLength: 128
         base_occupancy:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
         max_occupancy:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
         base_price:
           type: string
           format: decimal
@@ -25402,9 +25558,8 @@ components:
             maxLength: 0
         key_cards_issued:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
         organization:
           type: string
           format: uuid
@@ -25459,9 +25614,8 @@ components:
             maxLength: 0
         key_cards_issued:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
         organization:
           type: string
           format: uuid
@@ -25626,21 +25780,18 @@ components:
         enabled_modules: {}
         max_properties:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
           nullable: true
         max_users:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
           nullable: true
         max_rooms:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
           nullable: true
         feature_flags: {}
         is_active:
@@ -25685,21 +25836,18 @@ components:
         enabled_modules: {}
         max_properties:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
           nullable: true
         max_users:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
           nullable: true
         max_rooms:
           type: integer
-          maximum: 9223372036854775807
+          maximum: 2147483647
           minimum: 0
-          format: int64
           nullable: true
         feature_flags: {}
         is_active:

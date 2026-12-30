@@ -857,3 +857,14 @@ This document tracks the segment-by-segment restructuring and improvement of the
   - Migrated deprecated `STATICFILES_STORAGE` to Django 6.1 `STORAGES` across `config/settings/base.py`, `production.py`, and `testing.py`.
   - Enabled `whitenoise.middleware.WhiteNoiseMiddleware` unconditionally in `config/settings/production.py` (previously skipped whenever `DJANGO_DEBUG=True` was present in `.env`/Vercel env before `production.py` forced `DEBUG=False`).
   - Set `WHITENOISE_USE_FINDERS = True` with `CompressedStaticFilesStorage` so Django Admin, Unfold, DRF, and Swagger UI CSS/JS serve cleanly on Vercel even when `staticfiles/` is gitignored.
+
+---
+
+### Post-Segment Update — Dedicated Platform SuperAdmin Auth Routes
+
+- **Date**: 2026-12-30
+- **Summary**:
+  - Diagnosed `POST /api/v1/auth/login/` returning `400 Bad Request` for root SuperAdmins (`admin@gmail.com`, `organization=None`) because hotel tenant login intentionally fails closed without an active organization.
+  - Added dedicated `/api/v1/platform/auth/login/`, `/api/v1/platform/auth/me/`, `/api/v1/platform/auth/refresh/`, and `/api/v1/platform/auth/logout/` endpoints in `apps/platform_admin/` strictly restricted to `is_superuser=True`, supporting `organization=None` without relaxing hotel tenant isolation.
+  - Exempted `/api/v1/platform/auth/{login,refresh,logout}/` in `common/tenancy/middleware.py`.
+  - Added 3 regression tests in `tests/test_platform_admin.py`.
